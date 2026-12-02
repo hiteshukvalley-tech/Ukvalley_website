@@ -1,0 +1,47 @@
+// Local probe: replacing the whole status-email subject (select all, type). Local QA database only.
+import { MongoClient } from "mongodb";
+import { BASE, launch, login, newPage, pickOption, sleep } from "./lib.mjs";
+const db = (await MongoClient.connect("mongodb://127.0.0.1:27099")).db("ukvalley_qa");
+const career = await db.collection("careers").findOne({ published: { $ne: false } });
+const roles = career ? [career.role] : [];
+const fd = new FormData();
+const email = `subject-probe-${Date.now()}@example.com`;
+const f = { name: "Subject Probe", email, phone: "+91 98000 11111", location: "Pune", position: roles[0] ?? "Senior React / Next.js Engineer", experience: "2–4 years", source: "LinkedIn", noticePeriod: "30 days", expectedSalary: "50000", currentCompany: "Acme", skills: "React", education: "B.E.", timeZone: "Asia/Kolkata", coverLetter: "" };
+for (const [k, v] of Object.entries(f)) fd.append(k, v);
+fd.append("resume", new Blob(["%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"], { type: "application/pdf" }), "resume.pdf");
+const enc = new Response(fd);
+const r = await fetch(`${BASE}/careers/apply`, { method: "POST", headers: { "Content-Type": enc.headers.get("content-type"), Origin: BASE }, body: Buffer.from(await enc.arrayBuffer()) });
+console.log("apply:", r.status, (await r.text()).slice(0, 100));
+await sleep(1500);
+const app = await db.collection("applications").findOne({ email });
+const browser = await launch();
+const DBG = [];
+const page = await newPage(browser);
+page.on("console", (m) => m.text().startsWith("DBG") && DBG.push(m.text()));
+await login(page);
+await page.goto(`${BASE}/admin/applications/${app._id}`, { waitUntil: "networkidle2" });
+await sleep(3000);
+await pickOption(page, "#f-status", "On Hold");
+await sleep(1000);
+await page.evaluate(() => {
+  window.__log = [];
+  const el = document.getElementById("f-emailSubject");
+  for (const t of ["keydown", "beforeinput", "input"]) el.addEventListener(t, (e) => window.__log.push(`${t}:${e.key ?? e.inputType ?? ""}:${el.value.slice(-12)}`), true);
+  new MutationObserver(() => window.__log.push("mutation")).observe(el.parentElement, { childList: true, subtree: true, attributes: true });
+});
+await page.$eval("#f-emailSubject", (e) => { e.focus(); e.select(); });
+await page.keyboard.type("Z");
+await sleep(100);
+const same = await page.evaluate(() => document.getElementById("f-emailSubject"));
+console.log("value after Z:", await page.$eval("#f-emailSubject", (e) => e.value));
+console.log("onStatus calls:", DBG.join(" || "));
+console.log("events:", await page.evaluate(() => window.__log.join(" | ")));
+console.log("problems:", page.problems.join(" ; ") || "none", same ? "" : "(field replaced)");
+// manual: clear then type
+await page.$eval("#f-emailSubject", (e) => { e.focus(); e.select(); });
+await page.keyboard.press("Backspace");
+await sleep(100);
+console.log("after Backspace:", JSON.stringify(await page.$eval("#f-emailSubject", (e) => e.value)));
+await db.collection("applications").deleteOne({ _id: app._id });
+await browser.close();
+process.exit(0);

@@ -3,7 +3,7 @@ import {
   Wrench, Newspaper, Trophy, Boxes, Puzzle, Building2, UserPlus, MapPin,
   Users, Briefcase, MessageSquareQuote, HelpCircle, ExternalLink, CircleCheck,
   CircleAlert, Info, ArrowUpRight, Inbox, /* Image as ImageIcon, */ House, EyeOff, FileUser, CalendarClock, CalendarCheck, ArrowRight,
-  CalendarDays, Hourglass, UserRound,
+  CalendarDays, Hourglass, UserRound, Bot,
 } from "lucide-react";
 import { PageHeader } from "@/components/admin/page-header";
 import { StatCard } from "@/components/admin/stat-card";
@@ -23,25 +23,35 @@ import { countNewLeads } from "@/lib/leads-store";
 import { countNewApplications, listApplications } from "@/lib/applications-store";
 import { listInterviews } from "@/lib/interviews-store";
 import { formatPostedDate, todayInIndia } from "@/lib/careers-shared";
-import { InterviewRow, formatInterviewDay, formatInterviewTime, relativeDay } from "./interviews/interview-ui";
+import { InterviewRow, addDays, formatInterviewDay, formatInterviewTime, relativeDay } from "./interviews/interview-ui";
 import { InterviewActions } from "./interviews/interview-actions";
 import { ApplicationStatusBadge } from "./applications/application-ui";
-import { RoleStatusBadge, applicantsHref, roleRows } from "./applications/applications-list";
+import { RoleStatusBadge, applicantsHref, exportRolesOf, roleRows } from "./applications/applications-list";
+import { NeedsAction } from "@/components/admin/needs-action";
+import { NeedsActionAlert } from "@/components/admin/needs-action-alert";
+import { needsAction } from "@/lib/needs-action";
+import { ExportApplications } from "@/components/admin/export-applications";
 import { getProfile } from "@/lib/profiles-store";
 import { firstName } from "@/lib/profile-validation";
 // import { countMedia } from "@/lib/media-store"; // Media card hidden (see below)
 import { getTeam } from "@/lib/team-store";
 import { getCareers } from "@/lib/careers-store";
 import { getLocations } from "@/lib/locations-store";
-import { requireAdmin } from "@/lib/admin-session";
-import { canOpenPath, canUseArea } from "@/lib/admin-access";
+import { awaitingDecisionCount } from "@/lib/ai-interview/store";
+import { currentPanel, requireAdmin } from "@/lib/admin-session";
+import { canOpenPath, canUseArea, isHrMember } from "@/lib/admin-access";
 
-export const metadata = { title: "Dashboard" };
+// The layout's title template reaches only the pages below this folder, so the dashboard
+// names its panel itself ("Dashboard | Ukvalley HR" in the HR panel, as every other page).
+export async function generateMetadata() {
+  const hr = (await currentPanel()) === "hr";
+  return { title: { absolute: hr ? "Dashboard | Ukvalley HR" : "Dashboard | Ukvalley Admin" } };
+}
 // Reads env vars / live data on each request.
 export const dynamic = "force-dynamic";
 
 const content = (serviceCount: number, postCount: number, caseCount: number, productCount: number, solutionCount: number, industryCount: number, hireCount: number, locationCount: number, teamCount: number, careerCount: number, testimonialCount: number, faqCount: number) => [
-  { label: "Open careers", value: careerCount, icon: Briefcase, href: "/admin/careers" },
+  { label: "Open roles", value: careerCount, icon: Briefcase, href: "/admin/careers" },
   { label: "Services", value: serviceCount, icon: Wrench, href: "/admin/services" },
   { label: "Blog posts", value: postCount, icon: Newspaper, href: "/admin/blog" },
   { label: "Case studies", value: caseCount, icon: Trophy, href: "/admin/case-studies" },
@@ -112,7 +122,7 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
   const [
     statusChecks, posts, services, cases, products, solutions, industries,
     hireRoles, locations, team, careers, testimonials, faqs, newLeads, newApplications, /* mediaCount, */ home,
-    interviews, todaysApplications, allApplications, allInterviews, profile,
+    interviews, todaysApplications, allApplications, allInterviews, profile, waiting, awaitingAi,
   ] = await Promise.all([
     getStatusChecks(), getPosts(), getServices(), getCaseStudies(), getProducts(), getSolutions(),
     getIndustries(), getHireRoles(), getLocations(), getTeam(), getCareers(), getTestimonials(),
@@ -126,6 +136,10 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
     // Every interview ever scheduled; the upcoming ones are listed below.
     can("applications") ? listInterviews({ from: "0000-01-01", to: "9999-12-31" }) : null,
     getProfile(me),
+    // Applicants waiting too long at a step: the reminder line at the top and the "Needs action" card.
+    can("applications") ? needsAction() : null,
+    // AI interviews scored and waiting for an HR decision: the main thing HR acts on (sidebar badge too).
+    can("ai-interviews") ? awaitingDecisionCount() : null,
   ]);
   const upcoming = allInterviews ? allInterviews.items.filter((i) => i.date >= today && !i.cancelled) : [];
   // Applications per role today, for the "Today" column.
@@ -134,7 +148,22 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
   const jobRows = allApplications
     ? roleRows(allApplications.roles, careers.map((c) => ({ role: c.role, published: true }))).filter((r) => r.status === "open")
     : [];
-  const cards = content(services.length, posts.length, cases.length, products.length, solutions.length, industries.length, hireRoles.length, locations.length, team.length, careers.length, testimonials.length, faqs.length)
+  // Applications to every other role (draft, closed, removed, any role) in one row under the open
+  // roles, so the table adds up to "All applications" (QA: 81 applications, the open rows only 45).
+  const openKeys = new Set(jobRows.map((r) => r.position.toLowerCase()));
+  const otherRoles = (allApplications?.roles ?? []).filter((r) => !openKeys.has(r.position.toLowerCase()));
+  const otherRow = otherRoles.length
+    ? {
+        roles: otherRoles.length,
+        total: otherRoles.reduce((n, r) => n + r.total, 0),
+        new: otherRoles.reduce((n, r) => n + r.new, 0),
+        today: otherRoles.reduce((n, r) => n + (todayByRole.get(r.position.toLowerCase()) ?? 0), 0),
+      }
+    : null;
+  // The HR panel (an HR team member) shows only the hiring overview, as on
+  // GrowthValley's HR panel: no website content counts.
+  const hrPanel = isHrMember(me.role, me.access) || (await currentPanel()) === "hr";
+  const cards = hrPanel ? [] : content(services.length, posts.length, cases.length, products.length, solutions.length, industries.length, hireRoles.length, locations.length, team.length, careers.length, testimonials.length, faqs.length)
     .filter((c) => canOpenPath(me.role, me.access, c.href));
   const editedHome = HOME_SECTIONS.filter((s) => home.updated[s.key]).length;
   const recentPosts = posts.slice(0, 5);
@@ -170,10 +199,13 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
         description={
           cards.length
             ? `${total} content item${total === 1 ? "" : "s"} across ${cards.length} section${cards.length === 1 ? "" : "s"}. Counts are read from the site's current content.`
-            : "Your sections are in the menu on the left."
+            : hrPanel
+              ? "Hiring at a glance. The menu follows the hiring steps: job openings, applications, AI interview, Round 2, then candidate emails."
+              : "Your sections are in the menu on the left."
         }
         action={
-          <Link
+          // The HR panel works on hiring only: no link out to the public website there.
+          hrPanel ? undefined : <Link
             href="/"
             target="_blank"
             className="inline-flex h-9 items-center gap-2 rounded-lg border border-uk-line bg-uk-card px-3 text-sm font-medium text-uk-body transition-colors hover:bg-uk-surface-2 hover:text-uk-heading"
@@ -186,11 +218,14 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
       {denied && (
         <div role="alert" className="mb-6 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
           <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>That section isn't available for your account. Ask an admin if you need access.</span>
+          <span>You don&apos;t have access to this section. Your account can only open the sections an admin gave it. Ask a full-access admin if you need more.</span>
         </div>
       )}
 
-      {/* First: what the site holds (Open careers leads), then the hiring overview */}
+      {/* Reminder: applicants waiting too long at a step (QA #5); the names are in "Needs action" below */}
+      {waiting && <NeedsActionAlert data={waiting} />}
+
+      {/* First: what the site holds (Open roles leads), then the hiring overview */}
       {cards.length > 0 && (
       <section aria-labelledby="content-heading" className="mb-8">
         <h2 id="content-heading" className="mb-3 font-heading text-lg font-semibold text-uk-heading">
@@ -210,7 +245,16 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
         <h2 id="hiring-heading" className="mb-3 font-heading text-lg font-semibold text-uk-heading">
           Hiring overview
         </h2>
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+        <div className={`grid grid-cols-2 gap-4 md:grid-cols-3 ${awaitingAi === null ? "xl:grid-cols-6" : "xl:grid-cols-4"}`}>
+          {awaitingAi !== null && (
+            <StatCard
+              label="Awaiting AI decision"
+              value={awaitingAi}
+              icon={Bot}
+              href="/admin/ai-interviews/inbox"
+              hint={awaitingAi === 0 ? "Nothing to decide" : "Scored, needs your decision"}
+            />
+          )}
           <StatCard
             label="All applications"
             value={allApplications.dbError ? "—" : allApplications.counts.all}
@@ -236,14 +280,14 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
             label="All interviews"
             value={allInterviews.dbError ? "—" : allInterviews.items.length}
             icon={CalendarDays}
-            href="/admin/interviews"
+            href="/admin/interviews?range=month"
             hint={allInterviews.dbError ? "Database not connected" : `${upcoming.length} upcoming`}
           />
           <StatCard
             label="Today's interviews"
             value={interviews.dbError ? "—" : interviews.items.length}
             icon={CalendarClock}
-            href="/admin/interviews"
+            href="/admin/interviews?range=today"
             hint={formatPostedDate(today)}
           />
           <StatCard
@@ -251,13 +295,17 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
             value={careers.length}
             icon={Briefcase}
             href={can("careers") ? "/admin/careers" : undefined}
-            hint="Shown on the Careers page"
+            hint="Published only (no drafts)"
           />
         </div>
       </section>
       )}
 
-      {can("leads") && (
+      {/* Applicants waiting too long at a step (as on GrowthValley's dashboard) */}
+      <NeedsAction data={waiting} />
+
+      {/* The HR panel has no Leads (as on GrowthValley's HR panel, where Leads says "no access") */}
+      {can("leads") && !hrPanel && (
       <section aria-labelledby="leads-heading" className="mb-8">
         <h2 id="leads-heading" className="mb-3 font-heading text-lg font-semibold text-uk-heading">
           Inbox
@@ -319,7 +367,7 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
                       <ApplicationStatusBadge status={a.status} />
                     </div>
                     <p className="mt-0.5 truncate text-xs text-uk-muted">
-                      {a.position} · {a.experience}{a.location ? ` · ${a.location}` : ""}
+                      {a.position}{a.experience ? ` · ${a.experience}` : ""}{a.location ? ` · ${a.location}` : ""}
                     </p>
                   </div>
                   <span className="shrink-0 text-xs text-uk-muted">{appliedAt(a.createdAt)}</span>
@@ -361,7 +409,7 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
                 key={i.applicationId}
                 interview={i}
                 compact
-                actions={<InterviewActions applicationId={i.applicationId} name={i.name} date={i.date} time={i.time} mode={i.mode} venue={i.venue} cancelled={i.cancelled} today={today} />}
+                actions={<InterviewActions applicationId={i.applicationId} name={i.name} date={i.date} time={i.time} mode={i.mode} venue={i.venue} cancelled={i.cancelled} today={today} interviewers={i.interviewers} duration={i.duration} />}
               />
             ))}
           </ul>
@@ -382,22 +430,26 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
               </h2>
               <p className="mt-1 text-sm text-uk-muted">Every open job opening and how many people applied, in total and today.</p>
             </div>
-            <Link href="/admin/applications" className="inline-flex items-center gap-1 text-xs font-medium text-uk-blue hover:text-uk-blue-bright">
-              Filter by date <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+            <div className="flex flex-wrap items-center gap-3">
+              {/* the dashboard lists open openings only, so they are the roles offered here */}
+              <ExportApplications roles={exportRolesOf(jobRows)} />
+              <Link href="/admin/applications" className="inline-flex items-center gap-1 text-xs font-medium text-uk-blue hover:text-uk-blue-bright">
+                Filter by date <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
           </div>
           {jobRows.length === 0 ? (
-            <p className="p-6 text-sm text-uk-muted">No open job openings right now. Publish a role in Careers to list it here.</p>
+            <p className="p-6 text-sm text-uk-muted">No open job openings right now. Publish a role in Job openings to list it here.</p>
           ) : (
             <div className="dash-scroll max-h-72 overflow-x-auto">
-              <table className="w-full min-w-[30rem] text-sm">
+              <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10 bg-uk-card">
                   <tr className="border-b border-uk-line text-left text-xs uppercase tracking-wide text-uk-muted">
-                    <th scope="col" className="px-6 py-2 font-medium">Job opening</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">All</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">Today</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">New</th>
-                    <th scope="col" className="px-6 py-2"><span className="sr-only">Applicants</span></th>
+                    <th scope="col" className="px-3 py-2 sm:px-6 font-medium">Job opening</th>
+                    <th scope="col" className="px-2 py-2 text-right font-medium sm:px-3">All</th>
+                    <th scope="col" className="px-2 py-2 text-right font-medium sm:px-3">Today</th>
+                    <th scope="col" className="px-2 py-2 text-right font-medium sm:px-3">New</th>
+                    <th scope="col" className="px-3 py-2 sm:px-6"><span className="sr-only">Applicants</span></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-uk-line">
@@ -405,18 +457,18 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
                     const todayCount = todayByRole.get(r.position.toLowerCase()) ?? 0;
                     return (
                       <tr key={r.position}>
-                        <td className="px-6 py-2.5">
+                        <td className="px-3 py-2.5 sm:px-6">
                           <span className="font-medium text-uk-heading">{r.position}</span>
                           <RoleStatusBadge status={r.status} />
                         </td>
-                        <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-uk-heading">{r.total}</td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">
+                        <td className="px-2 py-2.5 text-right sm:px-3 font-semibold tabular-nums text-uk-heading">{r.total}</td>
+                        <td className="px-2 py-2.5 text-right sm:px-3 tabular-nums">
                           {todayCount > 0 ? <span className="font-semibold text-uk-blue">{todayCount}</span> : <span className="text-uk-muted">0</span>}
                         </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">
+                        <td className="px-2 py-2.5 text-right sm:px-3 tabular-nums">
                           {r.new > 0 ? <span className="rounded-full bg-uk-blue/15 px-2 py-0.5 text-xs font-semibold text-uk-blue">{r.new}</span> : <span className="text-uk-muted">0</span>}
                         </td>
-                        <td className="px-6 py-2.5 text-right">
+                        <td className="px-3 py-2.5 sm:px-6 text-right">
                           {r.total > 0 && (
                             <Link href={applicantsHref(r.position)} className="text-sm font-medium text-uk-blue hover:underline">
                               View
@@ -426,6 +478,20 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
                       </tr>
                     );
                   })}
+                  {otherRow && (
+                    <tr data-testid="other-roles-row">
+                      <td className="px-3 py-2.5 sm:px-6">
+                        <span className="font-medium text-uk-heading">Other roles</span>
+                        <span className="ml-2 text-xs text-uk-muted">{otherRow.roles} draft, closed or past {otherRow.roles === 1 ? "role" : "roles"}</span>
+                      </td>
+                      <td className="px-2 py-2.5 text-right sm:px-3 font-semibold tabular-nums text-uk-heading">{otherRow.total}</td>
+                      <td className="px-2 py-2.5 text-right sm:px-3 tabular-nums">{otherRow.today > 0 ? <span className="font-semibold text-uk-blue">{otherRow.today}</span> : <span className="text-uk-muted">0</span>}</td>
+                      <td className="px-2 py-2.5 text-right sm:px-3 tabular-nums">{otherRow.new > 0 ? <span className="rounded-full bg-uk-blue/15 px-2 py-0.5 text-xs font-semibold text-uk-blue">{otherRow.new}</span> : <span className="text-uk-muted">0</span>}</td>
+                      <td className="px-3 py-2.5 sm:px-6 text-right">
+                        <Link href="/admin/applications" className="text-sm font-medium text-uk-blue hover:underline">View</Link>
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -462,16 +528,17 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
                       <p className="text-uk-muted">{i.time ? formatInterviewTime(i.time) : "No time set"}</p>
                     </div>
                   </div>
-                  {/* the same Reschedule / Cancel as in Today's interviews */}
+                  {/* the same Reschedule and Cancel as in Today's interviews (as on GrowthValley's dashboard) */}
                   <div className="mt-2">
-                    <InterviewActions applicationId={i.applicationId} name={i.name} date={i.date} time={i.time} mode={i.mode} venue={i.venue} cancelled={i.cancelled} today={today} />
+                    <InterviewActions applicationId={i.applicationId} name={i.name} date={i.date} time={i.time} mode={i.mode} venue={i.venue} cancelled={i.cancelled} today={today} interviewers={i.interviewers} duration={i.duration} />
                   </div>
                 </li>
               ))}
             </ul>
           )}
           {upcoming.length > UPCOMING_INTERVIEWS_SHOWN && (
-            <Link href="/admin/interviews" className="mt-3 inline-block text-xs font-medium text-uk-blue hover:text-uk-blue-bright">
+            // every upcoming interview: today to a year ahead (the longest range the Interviews page shows), as on GrowthValley
+            <Link href={`/admin/interviews?from=${today}&to=${addDays(today, 365)}`} className="mt-3 inline-block text-xs font-medium text-uk-blue hover:text-uk-blue-bright">
               + {upcoming.length - UPCOMING_INTERVIEWS_SHOWN} more
             </Link>
           )}
@@ -479,7 +546,8 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
       </div>
       )}
 
-      {(can("blog") || isAdmin) && (
+      {/* The HR panel shows only the hiring overview (as on GrowthValley's HR panel) */}
+      {!hrPanel && (can("blog") || isAdmin) && (
       <div className="grid gap-5 lg:grid-cols-3">
         {can("blog") && (
         <section className="rounded-2xl border border-uk-line bg-uk-card p-6 lg:col-span-2">
@@ -539,7 +607,7 @@ export default async function AdminHome({ searchParams }: { searchParams: Promis
       </div>
       )}
 
-      {can("home") && (
+      {can("home") && !hrPanel && (
       <section aria-labelledby="home-heading" className="mt-8 rounded-2xl border border-uk-line bg-uk-card p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>

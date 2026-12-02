@@ -11,7 +11,7 @@ import { SectionHeading } from "./section-heading";
 import { Reveal } from "./reveal";
 import type { IndustryCard } from "@/lib/industries-store";
 import type { HomeContent } from "@/lib/home-defaults";
-import { Tx } from "@/components/site/texts-context";
+import { T, Tx } from "@/components/site/texts-context";
 
 const icons: Record<string, React.ComponentType<{ className?: string }>> = {
   landmark: Landmark,
@@ -149,7 +149,8 @@ export function Industries({
                       }`}
                       aria-hidden
                     />
-                    <span className="font-heading text-xs font-bold text-uk-muted/70">
+                    {/* position in the list: not a text to edit (data-scan-skip) */}
+                    <span className="font-heading text-xs font-bold text-uk-muted/70" data-scan-skip="">
                       {String(i + 1).padStart(2, "0")}
                     </span>
                     <span
@@ -267,7 +268,7 @@ export function Industries({
                     className="group/case mt-auto inline-flex w-fit items-center gap-2 rounded-full border border-uk-line bg-white pt-2 pb-2 pr-4 pl-3 text-xs font-semibold text-uk-blue transition-colors hover:border-uk-blue/50 hover:text-uk-blue-bright dark:bg-uk-card"
                   >
                     <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-uk-blue/12 text-[0.6rem] font-bold text-uk-blue">
-                      CS
+                      <T>CS</T>
                     </span>
                     <Tx>{current.featuredCase.title}</Tx>
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover/case:translate-x-0.5" />

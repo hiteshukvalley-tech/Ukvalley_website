@@ -55,9 +55,10 @@ const cachedHasAny = unstable_cache(
 export async function getCaseStudies(): Promise<CaseStudy[]> {
   if (!hasDatabaseUrl()) return builtInCases;
   try {
-    if (!(await cachedHasAny())) return builtInCases;
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
+    if (!hasAny) return builtInCases;
     // Drafts are never shown, even when every item is a draft.
-    const published = await cachedPublished();
     return published;
   } catch {
     return builtInCases;

@@ -39,7 +39,7 @@ export const ACCESS_AREAS: AccessArea[] = [
   { key: "blog", label: "Insights (articles)", group: "Website", paths: ["/admin/blog"] },
 
   { key: "careers", label: "Job openings", group: "Careers & leads", paths: ["/admin/careers"] },
-  { key: "applications", label: "Job applications", group: "Careers & leads", hint: "Applicants' details, résumés, interviews and email logs", paths: ["/admin/applications", "/admin/todays-applications", "/admin/interviews", "/admin/email-logs"] },
+  { key: "applications", label: "Job applications", group: "Careers & leads", hint: "Applicants' details, résumés, interviews, Round 2 bookings and email logs", paths: ["/admin/applications", "/admin/todays-applications", "/admin/interviews", "/admin/email-logs", "/admin/bookings", "/admin/booking-settings", "/admin/search"] },
   { key: "ai-interviews", label: "AI interviews", group: "Careers & leads", hint: "AI interview recordings, transcripts, scores, decisions and settings", paths: ["/admin/ai-interviews", "/admin/api/ai-interviews"] },
   { key: "leads", label: "Leads", group: "Careers & leads", hint: "Enquiries from the contact forms", paths: ["/admin/leads"] },
   { key: "media", label: "Media library", group: "Careers & leads", paths: ["/admin/media"] },
@@ -61,11 +61,29 @@ export function isHrMember(role: AdminRole, access: Access): boolean {
 }
 
 /**
- * Who may add, replace and remove the API keys (Settings → API keys): admins,
- * and HR staff (anyone with the AI interviews section), as on GrowthValley.
+ * The HR panel (signed in at /hr): as on GrowthValley, it shows only the
+ * Dashboard, the hiring sections and System (My profile, Settings), also to an
+ * admin who signs in there. Every other admin page, Leads included, says "no access".
  */
-export function canManageKeys(role: AdminRole, access: Access): boolean {
-  return role === "admin" || canUseArea(role, access, "ai-interviews");
+const HR_PANEL_PATHS = ["/admin", "/admin/account", "/admin/profile", "/admin/media/upload", "/admin/no-access"];
+
+/** Whether the HR panel shows this /admin path (the user's own access is checked separately). */
+export function hrPanelAllows(pathname: string): boolean {
+  const p = (pathname.split(/[?#]/)[0] || "/").toLowerCase().replace(/\/+$/, "") || "/";
+  if (HR_PANEL_PATHS.some((base) => (base === "/admin" ? p === base : p === base || p.startsWith(`${base}/`)))) return true;
+  const area = areaForPath(p);
+  return !!area && HR_ACCESS.includes(area.key);
+}
+
+/**
+ * Who may see and change the company's keys and settings in Settings: the Claude keys, the company
+ * mailbox and other connected services, file storage, backups, the file clean-up and the recording
+ * encryption keys. Admins only (QA, security): an HR login could otherwise read or replace them.
+ * GrowthValley let HR staff do this too; HR still sets up their own mailbox and password.
+ */
+export function canManageKeys(role: AdminRole, _access?: Access): boolean {
+  void _access;
+  return role === "admin";
 }
 
 export const ACCESS_KEYS: readonly string[] = ACCESS_AREAS.map((a) => a.key);
@@ -78,7 +96,7 @@ export const ADMIN_ONLY_PATHS = ["/admin/settings", "/admin/users", "/admin/migr
  * fields in every section, not only the Media library, so any team member may
  * upload (it still needs a valid session).
  */
-const OPEN_PATHS = ["/admin", "/admin/account", "/admin/profile", "/admin/media/upload"];
+const OPEN_PATHS = ["/admin", "/admin/account", "/admin/profile", "/admin/media/upload", "/admin/no-access"];
 
 const under = (path: string, base: string) => path === base || path.startsWith(`${base}/`);
 
@@ -104,6 +122,16 @@ export type Access = readonly string[] | undefined;
 export function canUseArea(role: AdminRole, access: Access, area: string): boolean {
   if (role === "admin") return true;
   return access === undefined ? !SENSITIVE_AREAS.includes(area) : access.includes(area);
+}
+
+/**
+ * Whether the top-bar search looks in this section (`area` from ACCESS_AREAS,
+ * or "users", admins only). The HR panel searches the hiring sections only
+ * (candidates, as on GrowthValley's HR panel), also for an admin.
+ */
+export function searchAreaAllowed(role: AdminRole, access: Access, area: string, hrPanel = false): boolean {
+  if (hrPanel && !HR_ACCESS.includes(area)) return false;
+  return area === "users" ? role === "admin" : canUseArea(role, access, area);
 }
 
 /** Whether this user may open the given /admin path. */

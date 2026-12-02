@@ -8,8 +8,10 @@ import { requireAdmin } from "@/lib/admin-session";
 import { canManageKeys } from "@/lib/admin-access";
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
 import { KEY_DEFS, keyDef } from "@/lib/integration-keys-shared";
+import { SET_KEY_NAMES } from "@/lib/integration-keys-sets-shared";
 import { ensureIntegrationKeys, integrationKey, keyStatuses, saveIntegrationKeys } from "@/lib/integration-keys";
 import { calendarStatus, disconnect, googleConfigured } from "@/lib/ai-interview/google-calendar";
+import { ensureGoogleClient, googleClientId } from "@/lib/round2/google";
 import { s3Client } from "@/lib/ai-interview/recordings";
 import { SpeechError, checkDeepgram } from "@/lib/ai-interview/speech";
 
@@ -30,7 +32,7 @@ const done = (status: "success" | "error", message: string, errors?: Record<stri
 /** Admins and HR staff only (Settings → API keys); anyone else is sent home. */
 async function requireKeysAccess() {
   const me = await requireAdmin();
-  if (!canManageKeys(me.role, me.access)) redirect("/admin?denied=1");
+  if (!canManageKeys(me.role, me.access)) redirect("/admin/no-access");
   return me;
 }
 
@@ -50,6 +52,8 @@ export async function saveKeysAction(_: KeysState, f: FormData): Promise<KeysSta
   const errors: Record<string, string> = {};
 
   for (const d of KEY_DEFS) {
+    // Recording storage, WhatsApp, Deepgram and Google are saved as named sets (sets-actions.ts).
+    if (SET_KEY_NAMES.includes(d.name)) continue;
     const st = status.get(d.name)!;
     const saved = st.source === "settings" || st.unreadable;
     const raw = f.get(`v.${d.name}`);
@@ -92,7 +96,9 @@ export async function saveKeysAction(_: KeysState, f: FormData): Promise<KeysSta
   if (Object.keys(errors).length) return done("error", "Please fix the highlighted keys. Nothing was saved.", errors);
   if (!Object.keys(set).length && !remove.length) return done("success", "No changes.");
 
-  const googleIdBefore = integrationKey("GOOGLE_CLIENT_ID");
+  // The client in use: Round 2 Booking settings' own client first, else the API keys one (round2/google.ts).
+  await ensureGoogleClient(true);
+  const googleIdBefore = googleClientId();
   try {
     await saveIntegrationKeys({ set, remove }, me.email);
   } catch (e) {
@@ -101,7 +107,8 @@ export async function saveKeysAction(_: KeysState, f: FormData): Promise<KeysSta
 
   // A different Google client can't use the calendar connection made with the old one.
   let note = "";
-  if (integrationKey("GOOGLE_CLIENT_ID") !== googleIdBefore && (await calendarStatus()).connected) {
+  // Only when the API keys client is the one in use (no client saved in Booking settings).
+  if (googleClientId() !== googleIdBefore && (await calendarStatus()).connected) {
     await disconnect();
     note = " Google Calendar was disconnected because the client ID changed: connect it again in AI interviews → Settings.";
   }

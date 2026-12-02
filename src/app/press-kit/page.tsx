@@ -64,22 +64,22 @@ export default async function PressKitPage() {
   const logo = header.logoImage || OFFICIAL_LOGO;
 
   // Three approved descriptions, built from the company's own details so they
-  // stay true when Site settings change.
+  // stay true when Site settings change. Each can be reworded in Pages & text.
   const boilerplates = [
     {
       key: "25", label: "25 Words", size: "Short",
       use: "Listings, directories and speaker bios",
-      text: `${name} is an engineer-led software company in ${s.city}. Since ${year} it has built custom software, CRM, ERP and mobile apps for growing businesses.`,
+      text: ukText(`${name} is an engineer-led software company in ${s.city}. Since ${year} it has built custom software, CRM, ERP and mobile apps for growing businesses.`),
     },
     {
       key: "50", label: "50 Words", size: "Standard",
       use: "Press releases and news articles",
-      text: `${name} is an engineer-led software company based in ${s.city}. Since ${year}, it has designed, built and supported custom software, CRM, ERP, HRMS and mobile apps for Indian SMEs and global startups. The engineers who scope each project are the ones who build it, and the company runs its own products in production.`,
+      text: ukText(`${name} is an engineer-led software company based in ${s.city}. Since ${year}, it has designed, built and supported custom software, CRM, ERP, HRMS and mobile apps for Indian SMEs and global startups. The engineers who scope each project are the ones who build it, and the company runs its own products in production.`),
     },
     {
       key: "100", label: "100 Words", size: "Full",
       use: "Company profiles and feature articles",
-      text: `${name} is an engineer-led software company based in ${s.city}. Since ${year}, it has helped Indian SMEs and global startups replace spreadsheets and disconnected tools with software built around how they actually work, custom web and mobile apps, CRM, ERP, HRMS, cloud and support. Its salaried, in-house team scopes, builds and maintains every system, with written estimates, fixed proposals and support plans after launch. The company also builds and runs its own products, including the TeleValley sales-calling platform, so the standards it applies to client work are tested on its own software every day.`,
+      text: ukText(`${name} is an engineer-led software company based in ${s.city}. Since ${year}, it has helped Indian SMEs and global startups replace spreadsheets and disconnected tools with software built around how they actually work, custom web and mobile apps, CRM, ERP, HRMS, cloud and support. Its salaried, in-house team scopes, builds and maintains every system, with written estimates, fixed proposals and support plans after launch. The company also builds and runs its own products, including the TeleValley sales-calling platform, so the standards it applies to client work are tested on its own software every day.`),
     },
   ];
 
@@ -176,7 +176,7 @@ export default async function PressKitPage() {
                     {["UKValley", "UK Valley", "Uk Valley", "UKVALLEY", "Uk-Valley"].map((n) => (
                       <li key={n} className="flex items-center gap-2.5 text-base text-uk-gray line-through decoration-destructive/60">
                         <X className="h-4 w-4 flex-none text-destructive" strokeWidth={3} />
-                        {n}
+                        {ukText(n)}
                       </li>
                     ))}
                   </ul>
@@ -218,7 +218,7 @@ export default async function PressKitPage() {
                     href={ukText(d.href)}
                     className="group flex h-full flex-col gap-3 rounded-2xl border border-uk-line bg-uk-card p-6 transition-all duration-300 hover:-translate-y-1 hover:border-uk-blue/40"
                   >
-                    <span className="font-heading text-sm font-bold tabular-nums text-uk-blue">{String(i + 1).padStart(2, "0")}</span>
+                    <span className="font-heading text-sm font-bold tabular-nums text-uk-blue" data-scan-skip="">{String(i + 1).padStart(2, "0")}</span>
                     <h3 className="font-heading text-lg font-bold text-uk-heading">{ukText(d.title)}</h3>
                     <p className="flex-1 text-sm leading-relaxed text-uk-gray">{ukText(d.blurb)}</p>
                     <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-uk-blue">
@@ -253,7 +253,7 @@ export default async function PressKitPage() {
                   { term: founder.name, desc: ukText(`${founder.role}, ${name}.`) },
                   { term: ukText(s.city), desc: ukText("Where the team operates from.") },
                   {
-                    term: <a href={`mailto:${mediaEmail}?subject=${encodeURIComponent("Media enquiry")}`} className="text-uk-blue underline-offset-4 hover:underline">{mediaEmail}</a>,
+                    term: <a href={`mailto:${mediaEmail}?subject=${encodeURIComponent("Media enquiry")}`} className="text-uk-blue underline-offset-4 hover:underline">{ukText(mediaEmail)}</a>,
                     desc: ukText("Asset requests, interviews, a headshot or a higher-resolution logo, sent the same day."),
                   },
                 ]}
@@ -314,7 +314,7 @@ export default async function PressKitPage() {
                       <span className="h-10 w-10 flex-none rounded-xl border border-uk-line" style={{ background: c.hex }} aria-hidden />
                       <span className="min-w-0">
                         <span className="block text-sm font-semibold text-uk-heading">
-                          {ukText(c.name)} <span className="font-mono text-xs font-medium text-uk-muted">{c.hex}</span>
+                          {ukText(c.name)} <span className="font-mono text-xs font-medium text-uk-muted" data-scan-skip="">{c.hex}</span>
                         </span>
                         <span className="block text-xs text-uk-gray">{ukText(c.use)}</span>
                       </span>
@@ -327,7 +327,7 @@ export default async function PressKitPage() {
                 <ul className="mt-4 space-y-3">
                   {TYPEFACES.map((t) => (
                     <li key={t.name} className="flex items-baseline justify-between gap-4 border-b border-uk-line pb-3 last:border-0 last:pb-0">
-                      <span className="text-base font-semibold text-uk-heading">{t.name}</span>
+                      <span className="text-base font-semibold text-uk-heading">{ukText(t.name)}</span>
                       <span className="text-xs text-uk-gray">{ukText(t.use)}</span>
                     </li>
                   ))}

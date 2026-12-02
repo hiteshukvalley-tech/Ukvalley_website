@@ -67,7 +67,8 @@ export function validatePhone(raw: string): string | undefined {
   }
 
   if (!/^[6-9]\d{9}$/.test(local)) {
-    return "Enter a valid 10-digit mobile number (starting with 6, 7, 8 or 9).";
+    // Outside India: the number is accepted with its country code (the branch above).
+    return "Enter a valid 10-digit mobile number (starting with 6, 7, 8 or 9), or a number outside India with its country code, e.g. +44 7700 900123.";
   }
   return undefined;
 }

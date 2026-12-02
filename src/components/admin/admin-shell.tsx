@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "@/components/site/intent-link";
 import { usePathname } from "next/navigation";
-import { ChevronDown, Menu, X, ExternalLink } from "lucide-react";
+import { ChevronDown, Menu, X, ExternalLink, Settings } from "lucide-react";
 import { ThemeToggle } from "@/components/site/theme-toggle";
 import { GlobalSearch } from "./global-search";
 import { NotificationBell } from "./notification-bell";
@@ -14,7 +14,7 @@ import { Toaster } from "./toast";
 import { ConfirmHost } from "./confirm-dialog";
 import { BackButton } from "./back-button";
 import type { AdminRole } from "@/lib/admin-auth";
-import { canUseArea, isHrMember, type Access } from "@/lib/admin-access";
+import { canUseArea, hrPanelAllows, isHrMember, type Access } from "@/lib/admin-access";
 import { roleLabel } from "@/lib/users-validation";
 import { firstName } from "@/lib/profile-validation";
 import { cn } from "@/lib/utils";
@@ -125,7 +125,7 @@ function useAiInboxCount(enabled: boolean, pathname: string): number | null {
   return enabled ? count : null;
 }
 
-function NavList({ role, access, onNavigate }: { role: AdminRole; access: Access; onNavigate?: () => void }) {
+function NavList({ role, access, hrPanel = false, onNavigate }: { role: AdminRole; access: Access; hrPanel?: boolean; onNavigate?: () => void }) {
   const pathname = usePathname();
   const inboxCount = useAiInboxCount(canUseArea(role, access, "ai-interviews"), pathname);
   // Which section's dropdown is open: one at a time. Opening another section,
@@ -139,7 +139,8 @@ function NavList({ role, access, onNavigate }: { role: AdminRole; access: Access
     setSeenPath(pathname);
     setOpenSection(sectionHolding(pathname));
   }
-  const allowed = (l: AdminNavLink) => canSeeLink(role, access, l);
+  // The HR panel shows only Dashboard, the hiring steps and System (My profile, Settings).
+  const allowed = (l: AdminNavLink) => canSeeLink(role, access, l) && (!hrPanel || hrPanelAllows(l.href));
   const groups = adminNav
     .map((g) => ({
       ...g,
@@ -149,13 +150,39 @@ function NavList({ role, access, onNavigate }: { role: AdminRole; access: Access
         .filter((i) => (i.children ? i.children.length > 0 : allowed(i))),
     }))
     .filter((g) => g.items.length > 0);
+  // Plain links: only the most specific match lights up, across every group
+  // (on /admin/applications/status, "Application status", not "Job applications").
+  const activeHref = mostSpecific(groups.flatMap((g) => g.items.filter((i) => !i.children)), pathname)?.href;
   return (
     <nav aria-label="Admin" className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
-      {groups.map((g) => (
-        <div key={g.group}>
-          <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-uk-muted">
-            {g.group}
-          </p>
+      {groups.map((g, gi) => {
+        const here = g.items.some((i) => !i.children && i.href === activeHref);
+        const firstOfSection = !!g.section && groups[gi - 1]?.section !== g.section;
+        return (
+        <div key={g.group} data-step={g.step} className={cn(g.section && !firstOfSection && "-mt-4")}>
+          {firstOfSection && (
+            <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-uk-muted">{g.section}</p>
+          )}
+          {g.section ? (
+            // A hiring step: its number (or a cog for the settings) and name, as on GrowthValley's HR panel
+            <p className={cn("flex items-center gap-2 px-3 pb-0.5 pt-1 text-[11px] font-semibold uppercase tracking-wider", here ? "text-uk-blue" : "text-uk-muted")}>
+              {g.step ? (
+                <span aria-hidden="true" className={cn("grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full text-[10px] font-bold", here ? "bg-uk-blue text-uk-white" : "bg-uk-surface-2 text-uk-body")}>
+                  {g.step}
+                </span>
+              ) : (
+                <Settings className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {g.step ? <span className="sr-only">Step {g.step}: </span> : null}
+                {g.group}
+              </span>
+            </p>
+          ) : (
+            <p className="px-3 pb-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-uk-muted">
+              {g.group}
+            </p>
+          )}
           <ul className="space-y-0.5">
             {g.items.map((item) => {
               if (item.children?.length) {
@@ -170,7 +197,7 @@ function NavList({ role, access, onNavigate }: { role: AdminRole; access: Access
                   />
                 );
               }
-              const active = isActive(item, pathname);
+              const active = item.href === activeHref;
               const Icon = item.icon;
               return (
                 <li key={item.href}>
@@ -181,7 +208,7 @@ function NavList({ role, access, onNavigate }: { role: AdminRole; access: Access
                       onNavigate?.();
                     }}
                     aria-current={active ? "page" : undefined}
-                    className={cn(linkBase, active ? linkActive : linkIdle)}
+                    className={cn(linkBase, g.section && "py-1.5", active ? linkActive : linkIdle)}
                   >
                     <Icon className="h-4 w-4" />
                     <span className="flex-1">{item.label}</span>
@@ -189,6 +216,7 @@ function NavList({ role, access, onNavigate }: { role: AdminRole; access: Access
                       <span
                         className={cn("min-w-5 rounded-full px-1.5 text-center text-[11px] font-bold tabular-nums", active ? "bg-uk-white/25 text-uk-white" : "bg-uk-blue text-uk-white")}
                         aria-label={`${inboxCount} awaiting a decision`}
+                        title={`${inboxCount} AI interview(s) awaiting your decision`}
                       >
                         {inboxCount > 99 ? "99+" : inboxCount}
                       </span>
@@ -199,30 +227,73 @@ function NavList({ role, access, onNavigate }: { role: AdminRole; access: Access
             })}
           </ul>
         </div>
-      ))}
+        );
+      })}
     </nav>
   );
 }
 
 export function AdminShell({
   children,
+  notices,
   user,
+  panel = "admin",
 }: {
   children: React.ReactNode;
+  /** notes shown above "Go back" on every page (email health, storage), as GrowthValley's banners */
+  notices?: React.ReactNode;
+  /** "hr" when signed in at /hr: the HR panel (only the hiring sections) */
+  panel?: "admin" | "hr";
   user: { email: string; role: AdminRole; access?: string[]; title?: string; name?: string; photo?: string };
 }) {
   const [open, setOpen] = useState(false);
+  const pathname = usePathname();
   // The dashboard has its own, larger welcome.
-  const onDashboard = usePathname() === "/admin";
+  const onDashboard = pathname === "/admin";
+  const hrPanel = panel === "hr";
+  const hrBrand = hrPanel || isHrMember(user.role, user.access);
+  // Phone menu: closes on a page change and with Esc; focus moves into it and stays there (as on GrowthValley).
+  const [menuPath, setMenuPath] = useState(pathname);
+  if (menuPath !== pathname) {
+    setMenuPath(pathname);
+    setOpen(false);
+  }
+  const drawerRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const el = drawerRef.current;
+    const focusable = () => Array.from(el?.querySelectorAll<HTMLElement>("a[href], button:not([disabled])") ?? []);
+    focusable().find((f) => f.tagName === "A")?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const items = focusable();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
 
   return (
     <div className="min-h-screen bg-uk-surface text-uk-body">
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-uk-line bg-uk-card lg:flex">
         <div className="border-b border-uk-line px-5 py-4">
-          <Brand hr={isHrMember(user.role, user.access)} />
+          <Brand hr={hrBrand} />
         </div>
-        <NavList role={user.role} access={user.access} />
+        <NavList role={user.role} access={user.access} hrPanel={hrPanel} />
       </aside>
 
       {/* Mobile drawer */}
@@ -233,9 +304,9 @@ export function AdminShell({
             className="absolute inset-0 bg-black/50"
             onClick={() => setOpen(false)}
           />
-          <aside className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-uk-line bg-uk-card">
+          <aside ref={drawerRef} role="dialog" aria-modal="true" aria-label="Menu" className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-uk-line bg-uk-card">
             <div className="flex items-center justify-between border-b border-uk-line px-5 py-4">
-              <Brand hr={isHrMember(user.role, user.access)} />
+              <Brand hr={hrBrand} />
               <button
                 aria-label="Close menu"
                 onClick={() => setOpen(false)}
@@ -244,7 +315,7 @@ export function AdminShell({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <NavList role={user.role} access={user.access} onNavigate={() => setOpen(false)} />
+            <NavList role={user.role} access={user.access} hrPanel={hrPanel} onNavigate={() => setOpen(false)} />
           </aside>
         </div>
       )}
@@ -263,7 +334,10 @@ export function AdminShell({
             Welcome, <span className="font-semibold text-uk-heading">{firstName(user.name, user.email)}</span>! Have a good day.
           </p>
           {/* every user: searches the sections they may open (page text only with "Pages & text") */}
-          <GlobalSearch role={user.role} access={user.access} canTexts={canUseArea(user.role, user.access, "texts")} />
+          {/* useSearchParams (the box shows the search on its results page) needs a Suspense boundary */}
+          <Suspense fallback={<div className="min-w-0 max-w-xl flex-1" />}>
+            <GlobalSearch role={user.role} access={user.access} hrPanel={hrPanel} canTexts={!hrPanel && canUseArea(user.role, user.access, "texts")} />
+          </Suspense>
           <div className="flex-1" />
           <Link
             href="/"
@@ -278,10 +352,11 @@ export function AdminShell({
           {/* popup + desktop notification 30 minutes before each of today's interviews */}
           {canUseArea(user.role, user.access, "applications") ? <InterviewReminder /> : null}
           {/* the user's name: opens My profile, Settings and Sign out */}
-          <UserMenu name={user.name} email={user.email} photo={user.photo} badge={user.title || roleLabel[user.role]} />
+          <UserMenu switchTo={user.role === "admin" ? (hrPanel ? "admin" : "hr") : undefined} name={user.name} email={user.email} photo={user.photo} badge={user.title || roleLabel[user.role]} />
         </header>
         {/* A page holding a wide table ([data-wide]) gets the full width */}
         <main id="main" data-admin="" className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 has-[[data-wide]]:max-w-none">
+          {notices}
           {/* every page: back to the previous panel page (or one level up) */}
           <BackButton />
           {children}

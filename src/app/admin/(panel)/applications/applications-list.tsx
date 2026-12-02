@@ -1,26 +1,89 @@
 import Link from "@/components/site/intent-link";
 import {
   ArrowRight, BriefcaseBusiness, CalendarCheck, CalendarClock, Download, Eye, FileText, Filter,
-  LayoutGrid, Mail, MapPin, Phone, Search, Table2, X,
+  LayoutGrid, Mail, MapPin, Phone, Repeat, Search, Table2, X,
 } from "lucide-react";
+import { ExportApplications, type ExportRole } from "@/components/admin/export-applications";
+import { inr } from "@/lib/salary-fit";
+import { isNeedsActionKey } from "@/lib/needs-action-rules";
+import { AllCheck, BulkProvider, RowCheck } from "./bulk-select";
+import { ApplicantOrder } from "./applicant-order";
 import { Pagination } from "@/components/admin/pagination";
-import { readPaging } from "@/lib/pagination";
-import { formatPostedDate, isIsoDate } from "@/lib/careers-shared";
-import type { Application, ApplicationCounts, ColumnFilters, RoleSummary } from "@/lib/applications-store";
+import { DEFAULT_PAGE_SIZE as SHARED_DEFAULT_SIZE, PAGE_SIZES as SHARED_PAGE_SIZES, readPaging } from "@/lib/pagination";
+import { formatPostedDate, isIsoDate, isOpenApplication } from "@/lib/careers-shared";
+import type { ApplicationCounts, ColumnFilters, ListedApplication, RoleSummary } from "@/lib/applications-store";
 import { APPLICATION_STATUSES, EXPERIENCE_OPTIONS, applicationStatusLabel, type ApplicationStatus } from "@/lib/applications-validation";
 import { ApplicationStatusBadge, formatApplicationDate, scheduledInterview } from "./application-ui";
 import { ColumnFilterSelect } from "./column-filter-select";
 import { DateBoxes, DateModeSwitch, type DateMode } from "./date-filter";
+import { AiInterviewCell, AiMinInput, AiScoreBadge, AutoSubmitSelect, RecordingBadge, RecordingCell, StageBadge } from "./ai-cells";
+import {
+  AI_RECORDING_FILTER_LABELS, AI_RESULT_FILTER_LABELS, APPLICATION_SORT_LABELS, aiParams, hasAiFilters, type AiListFilters,
+} from "@/lib/applications-ai-shared";
 
 /** Initials for the card's avatar, e.g. "Rahul Patil" → "RP". */
 const initials = (name: string) =>
   name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "?";
 
+/**
+ * The icons repeated on every card and row, drawn once per page and reused with <use> (QA: a page of
+ * 28 cards was 450 KB, a third of it the same few icons again and again).
+ */
+const SPRITE = {
+  mail: Mail, phone: Phone, pin: MapPin, work: BriefcaseBusiness, joining: CalendarCheck, interview: CalendarClock,
+  file: FileText, arrow: ArrowRight, repeat: Repeat, eye: Eye, download: Download,
+} as const;
+type SpriteKey = keyof typeof SPRITE;
+
+function IconSprite() {
+  return (
+    <svg aria-hidden width="0" height="0" className="absolute h-0 w-0 overflow-hidden">
+      <defs>
+        {Object.entries(SPRITE).map(([k, I]) => (
+          <symbol key={k} id={`ukv-app-${k}`} viewBox="0 0 24 24">
+            <I width={24} height={24} />
+          </symbol>
+        ))}
+      </defs>
+    </svg>
+  );
+}
+
+/** One of the SPRITE icons (IconSprite must be on the page). */
+const Icon = ({ k, className }: { k: SpriteKey; className: string }) => (
+  <svg aria-hidden viewBox="0 0 24 24" className={className}>
+    <use href={`#ukv-app-${k}`} />
+  </svg>
+);
+
+/** Other applications from the same email: a small "Repeat" badge (as GrowthValley), and "Phone differs". */
+function RepeatBadge({ n, phoneDiffers }: { n: number; phoneDiffers?: boolean }) {
+  if (!n) return null;
+  return (
+    <>
+      <span
+        className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-800 dark:text-amber-300"
+        title={`Applied ${n} other time${n === 1 ? "" : "s"} with this email`}
+      >
+        <Icon k="repeat" className="h-3 w-3" /> Repeat{n > 1 ? ` ×${n}` : ""}
+      </span>
+      {phoneDiffers && (
+        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300" title="The same email gave another phone number in another application">
+          Phone differs
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Closed as a duplicate of the same person's other application. */
+const DuplicateBadge = ({ a }: { a: ListedApplication }) =>
+  a.duplicateOf ? <span className="rounded-full bg-uk-surface-3 px-2 py-0.5 text-xs font-semibold text-uk-muted">Duplicate</span> : null;
+
 /** The Grid view: one card per applicant. The whole card opens the application. */
-function ApplicationCards({ items, showPosition }: { items: Application[]; showPosition: boolean }) {
+function ApplicationCards({ items, showPosition }: { items: ListedApplication[]; showPosition: boolean }) {
   const detail = "flex min-w-0 items-center gap-2 text-sm text-uk-body";
   const icon = "h-4 w-4 shrink-0 text-uk-muted";
-  // 1, 2 or 4 columns: each divides the Grid page sizes (28, 56, 112), so every row is full.
   return (
     <ul className="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-4">
       {items.map((a) => {
@@ -41,22 +104,22 @@ function ApplicationCards({ items, showPosition }: { items: Application[]; showP
                     {a.name}
                   </p>
                   {showPosition && <p className="truncate text-sm font-medium text-uk-blue" title={a.position}>{a.position}</p>}
-                  <div className="mt-2"><ApplicationStatusBadge status={a.status} /></div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5"><ApplicationStatusBadge status={a.status} /><DuplicateBadge a={a} /><RepeatBadge n={a.repeatCount} phoneDiffers={a.phoneDiffers} /><AiScoreBadge ai={a.ai} /><RecordingBadge ai={a.ai} /><StageBadge stage={a.stage} /></div>
                 </div>
               </div>
 
               {/* Contact and profile */}
               <div className="flex flex-1 flex-col gap-2 p-4">
-                <p className={detail}><Mail className={icon} /><span className="truncate" title={a.email}>{a.email}</span></p>
-                <p className={detail}><Phone className={icon} /><span className="truncate">{a.phone}</span></p>
-                <p className={detail}><MapPin className={icon} /><span className="truncate" title={a.location}>{a.location}</span></p>
-                <p className={detail}><BriefcaseBusiness className={icon} /><span className="truncate">{a.experience}</span></p>
+                <p className={detail}><Icon k="mail" className={icon} /><span className="truncate" title={a.email}>{a.email}</span></p>
+                <p className={detail}><Icon k="phone" className={icon} /><span className="truncate">{a.phone}</span></p>
+                <p className={detail}><Icon k="pin" className={icon} /><span className="truncate" title={a.location}>{a.location}</span></p>
+                <p className={detail}><Icon k="work" className={icon} /><span className="truncate">{a.experience}</span></p>
                 {a.joiningDate && (
-                  <p className={detail}><CalendarCheck className={icon} /><span className="truncate">Expected joining: {formatPostedDate(a.joiningDate)}</span></p>
+                  <p className={detail}><Icon k="joining" className={icon} /><span className="truncate">Expected joining: {formatPostedDate(a.joiningDate)}</span></p>
                 )}
                 {interview && (
                   <p className="mt-1 flex min-w-0 items-center gap-2 rounded-lg bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-700 dark:text-violet-300">
-                    <CalendarClock className="h-4 w-4 shrink-0" />
+                    <Icon k="interview" className="h-4 w-4 shrink-0" />
                     <span className="truncate">Interview: {interview.date}{interview.time && `, ${interview.time}`}{interview.mode && ` · ${interview.mode}`}</span>
                   </p>
                 )}
@@ -67,9 +130,9 @@ function ApplicationCards({ items, showPosition }: { items: Application[]; showP
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-uk-line px-4 py-3 text-xs text-uk-muted">
                 <span className="whitespace-nowrap">Applied {formatApplicationDate(a.createdAt)}</span>
                 <span className="inline-flex shrink-0 items-center gap-3">
-                  <span className="inline-flex items-center gap-1"><FileText className="h-3.5 w-3.5" /> Resume</span>
+                  <span className="inline-flex items-center gap-1"><Icon k="file" className="h-3.5 w-3.5" /> Resume</span>
                   <span className="inline-flex items-center gap-1 font-semibold text-uk-blue">
-                    View <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                    View <Icon k="arrow" className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                   </span>
                 </span>
               </div>
@@ -120,6 +183,10 @@ export type ListFilters = {
   columns?: ColumnFilters;
   /** the page fixes the day (Today's applications): no date controls */
   lockDates?: boolean;
+  /** Dashboard → Needs action → "Open the list" (a rule key) */
+  needs?: string;
+  /** AI interview filters and the sort ("AI score from", AI result, Recording, "Highest AI score") */
+  ai?: AiListFilters;
 };
 
 /** Address parameter of each table-header filter. */
@@ -156,11 +223,12 @@ function setColumns(p: URLSearchParams, c?: ColumnFilters) {
 }
 
 /**
- * open = a published job opening; closed = a past (unpublished) one; removed =
+ * open = a published job opening; draft = an unpublished one not yet opened;
+ * closed = a past one that takes no new applications; removed =
  * a past opening no longer in Careers (applications only come in for open
  * roles, so every applied-for position was once an opening).
  */
-export type RoleStatus = "open" | "closed" | "removed";
+export type RoleStatus = "open" | "draft" | "closed" | "removed" | "general";
 export type RoleRow = { position: string; status: RoleStatus; total: number; new: number; latest: Date | null };
 
 /**
@@ -168,40 +236,46 @@ export type RoleRow = { position: string; status: RoleStatus; total: number; new
  * ones first, then closed ones, each in the Careers order. Then past openings
  * since deleted or renamed in Careers, known only from their applications.
  */
-export function roleRows(roles: RoleSummary[], careers: { role: string; published: boolean }[]): RoleRow[] {
+export function roleRows(roles: RoleSummary[], careers: { role: string; published: boolean; closed?: boolean }[]): RoleRow[] {
   const byKey = new Map(roles.map((r) => [r.position.toLowerCase(), r]));
   // A role name listed twice (an old closed copy and a new open one) shows once, as open.
-  const openings = new Map<string, { role: string; published: boolean }>();
+  const openings = new Map<string, { role: string; published: boolean; closed?: boolean }>();
   for (const c of careers) {
     const key = c.role.toLowerCase();
     if (!openings.has(key) || (c.published && !openings.get(key)!.published)) openings.set(key, c);
   }
   const listed = [...openings.values()];
-  const row = (c: { role: string; published: boolean }): RoleRow => {
+  const row = (c: { role: string; published: boolean; closed?: boolean }): RoleRow => {
     const r = byKey.get(c.role.toLowerCase());
-    return { position: c.role, status: c.published ? "open" : "closed", total: r?.total ?? 0, new: r?.new ?? 0, latest: r?.latest ?? null };
+    // Draft and Closed are told apart, as on Job openings (a Draft was shown as "Closed" here before).
+    return { position: c.role, status: c.published ? "open" : c.closed ? "closed" : "draft", total: r?.total ?? 0, new: r?.new ?? 0, latest: r?.latest ?? null };
   };
   return [
     ...listed.filter((c) => c.published).map(row),
     ...listed.filter((c) => !c.published).map(row),
     ...roles
-      .filter((r) => !openings.has(r.position.toLowerCase()))
+      .filter((r) => !openings.has(r.position.toLowerCase()) && !isOpenApplication(r.position))
       .map((r) => ({ ...r, status: "removed" as const })),
+    // "Open application (any role)" from the Apply form: its own row, last.
+    ...roles.filter((r) => isOpenApplication(r.position) && !openings.has(r.position.toLowerCase())).map((r) => ({ ...r, status: "general" as const })),
   ];
 }
 
-/** "Open" or "Closed" next to a role's name; a removed opening counts as closed. */
+/** "Open", "Draft", "Closed" or "Removed" next to a role's name (the same words as Job openings). */
 export function RoleStatusBadge({ status }: { status: RoleStatus }) {
+  const open = status === "open" || status === "general";
   return (
     <span
-      title={status === "removed" ? "Past job opening, no longer in Careers" : undefined}
+      title={status === "removed" ? "Past job opening, no longer in Job openings or Recycle openings" : status === "general" ? "Applications for any role (no job opening)" : status === "draft" ? "Hidden from the live site; publish it in Job openings" : undefined}
       className={
-        status === "open"
+        open
           ? "ml-2 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[0.7rem] font-semibold text-emerald-700 dark:text-emerald-300"
-          : "ml-2 rounded-full bg-uk-surface-3 px-2 py-0.5 text-[0.7rem] font-semibold text-uk-muted"
+          : status === "draft"
+            ? "ml-2 rounded-full bg-amber-500/15 px-2 py-0.5 text-[0.7rem] font-semibold text-amber-800 dark:text-amber-300"
+            : "ml-2 rounded-full bg-uk-surface-3 px-2 py-0.5 text-[0.7rem] font-semibold text-uk-muted"
       }
     >
-      {status === "open" ? "Open" : "Closed"}
+      {open ? "Open" : status === "draft" ? "Draft" : status === "removed" ? "Removed" : "Closed"}
     </span>
   );
 }
@@ -212,12 +286,9 @@ export const APPLICANTS_PATH = "/admin/applications/applicants";
 export type ListView = "grid" | "table";
 export const readView = (v?: string): ListView => (v === "table" ? "table" : "grid");
 
-/**
- * Per-page choices for each view. The Grid's are multiples of 28 (7 full rows
- * of 4 cards, or 14 of 2), so its last row is never left half empty.
- */
-const PAGE_SIZES_FOR: Record<ListView, readonly number[]> = { grid: [28, 56, 112], table: [10, 25, 50, 100] };
-const DEFAULT_PAGE_SIZE: Record<ListView, number> = { grid: 28, table: 25 };
+/** Per-page choices: the same for both views and every admin list (src/lib/pagination.ts). */
+const PAGE_SIZES_FOR: Record<ListView, readonly number[]> = { grid: SHARED_PAGE_SIZES, table: SHARED_PAGE_SIZES };
+const DEFAULT_PAGE_SIZE: Record<ListView, number> = { grid: SHARED_DEFAULT_SIZE, table: SHARED_DEFAULT_SIZE };
 
 /** Page and page size from the address, for this view. */
 export const readListPaging = (view: ListView, pageParam?: string, perParam?: string) =>
@@ -247,6 +318,8 @@ export function listHref(f: ListFilters, over: { status?: string; q?: string | n
   if (!f.lockDates) setDates(p, f.dates);
   if (search) p.set("q", search);
   setColumns(p, f.columns);
+  if (isNeedsActionKey(f.needs)) p.set("needs", f.needs);
+  for (const [k, v] of Object.entries(aiParams(f.ai))) p.set(k, v);
   if (over.page && over.page > 1) p.set("page", String(over.page));
   if (customSize(f)) p.set("per", String(f.pageSize));
   const qs = p.toString();
@@ -303,7 +376,18 @@ function ColumnFilterForm({ f }: { f: ListFilters }) {
       {!f.lockDates && f.dates.from && <input type="hidden" name="from" value={f.dates.from} />}
       {!f.lockDates && f.dates.to && <input type="hidden" name="to" value={f.dates.to} />}
       {f.q.trim() && <input type="hidden" name="q" value={f.q.trim()} />}
+      {isNeedsActionKey(f.needs) && <input type="hidden" name="needs" value={f.needs} />}
+      <AiHidden f={f} />
     </form>
+  );
+}
+
+/** The AI filters and the sort as hidden fields, so the other filter forms keep them. */
+function AiHidden({ f }: { f: ListFilters }) {
+  return (
+    <>
+      {Object.entries(aiParams(f.ai)).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
+    </>
   );
 }
 
@@ -324,23 +408,32 @@ function TextFilter({ f, field, label }: { f: ListFilters; field: "name" | "emai
 }
 
 /** One row per applicant with every detail and the CV, with a filter under each column title. */
-function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; items: Application[]; showPosition: boolean; first: number }) {
+function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; items: ListedApplication[]; showPosition: boolean; first: number }) {
+  // The table's own filters (columns and status; the AI filters sit above the table, with their own Clear).
   const filtered = hasColumns(f.columns) || f.status !== "all";
-  const columnCount = showPosition ? 11 : 10;
+  const yesterday = isYesterday(f);
+  const columnCount = showPosition ? 16 : 15;
   return (
     <div className="overflow-x-auto">
       <ColumnFilterForm f={f} />
       <table className="w-full min-w-max border-separate border-spacing-0">
         <thead className="bg-uk-surface-2">
           <tr>
-            <th scope="col" className={`${th} w-12 text-right`}>#</th>
+            <th scope="col" className={`${th} w-16 text-right`}>
+              {/* Tick every applicant on this page (bulk status change). */}
+              <AllCheck ids={items.map((a) => a.id)}>#</AllCheck>
+            </th>
             <th scope="col" className={`${th} sticky left-0 z-10 border-r bg-uk-surface-2`}>Name</th>
             {showPosition && <th scope="col" className={th}>Position Applied</th>}
             <th scope="col" className={th}>Location</th>
             <th scope="col" className={th}>Experience</th>
+            <th scope="col" className={th}>Expected salary</th>
             <th scope="col" className={th}>Email</th>
             <th scope="col" className={th}>Phone</th>
             <th scope="col" className={th}>Status</th>
+            <th scope="col" className={th}>AI score</th>
+            <th scope="col" className={th}>Recording</th>
+            <th scope="col" className={th}>Stage</th>
             <th scope="col" className={th}>Expected joining</th>
             <th scope="col" className={th}>Applied on</th>
             <th scope="col" className={th}>Heard about us</th>
@@ -365,13 +458,17 @@ function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; 
             <td className={fth}>
               <ColumnFilterSelect form={FILTER_FORM} name={COLUMN_PARAMS.experience} value={f.columns?.experience ?? ""} label="experience" options={EXPERIENCE_FILTER_OPTIONS} />
             </td>
+            <td className={fth} />
             <td className={fth}><TextFilter f={f} field="email" label="Email" /></td>
             <td className={fth}><TextFilter f={f} field="phone" label="Phone" /></td>
             <td className={fth}>
               <ColumnFilterSelect form={FILTER_FORM} name="status" value={f.status === "all" ? "" : f.status} label="status" options={STATUS_OPTIONS} />
             </td>
+            <td className={`${fth} text-xs text-uk-muted`}>Use the AI filters above</td>
             <td className={fth} />
-            <td className={`${fth} text-xs text-uk-muted`}>{f.lockDates ? "Today" : "Use the date box above"}</td>
+            <td className={fth} />
+            <td className={fth} />
+            <td className={`${fth} text-xs text-uk-muted`}>{f.lockDates ? (yesterday ? "Yesterday" : "Today") : "Use the date box above"}</td>
             <td className={fth} />
             <td className={`${fth} text-center`}>
               {filtered && (
@@ -389,7 +486,7 @@ function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; 
           {items.length === 0 && (
             <tr>
               <td colSpan={columnCount} className="px-5 py-10 text-center text-sm text-uk-muted">
-                {f.lockDates && !filtered && !f.q.trim() ? "No applications have come in today yet." : "No applicants match these filters."}
+                {f.lockDates && !filtered && !f.q.trim() ? (yesterday ? "No applications came in yesterday." : "No applications have come in today yet.") : "No applicants match these filters."}
               </td>
             </tr>
           )}
@@ -398,7 +495,7 @@ function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; 
             const cell = (extra = "") => `${td} border-b border-uk-line ${extra}`;
             return (
               <tr key={a.id} className="group transition-colors hover:bg-uk-surface-2">
-                <td className={cell("text-right text-xs tabular-nums text-uk-muted")}>{first + i}</td>
+                <td className={cell("text-right text-xs tabular-nums text-uk-muted")}><RowCheck id={a.id} name={a.name}>{first + i}</RowCheck></td>
                 <td className={cell(stickyCol)}>
                   <Link
                     href={`/admin/applications/${a.id}`}
@@ -411,12 +508,28 @@ function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; 
                 <td className={cell()}>{a.location || muted}</td>
                 <td className={cell()}>{a.experience || muted}</td>
                 <td className={cell()}>
+                  {a.expectedSalary ? (
+                    <span
+                      className={a.salaryFit === "above_accepted" ? "text-amber-700 dark:text-amber-300" : ""}
+                      title={a.salaryFit === "above_accepted" ? `Above the role's maximum: accepted up to ${inr(a.salaryCapAccepted ?? 0)}` : a.salaryFit === "within" ? "Within the role's salary range" : undefined}
+                    >
+                      {a.expectedSalary}
+                      {a.salaryFit === "above_accepted" && (
+                        <span className="block text-xs">accepted {inr(a.salaryCapAccepted ?? 0)}{a.expectedSalaryPeriod === "month" ? "/month" : "/year"}</span>
+                      )}
+                    </span>
+                  ) : muted}
+                </td>
+                <td className={cell()}>
                   <a href={`mailto:${a.email}`} className="hover:text-uk-blue hover:underline">{a.email}</a>
                 </td>
                 <td className={cell("tabular-nums")}>
                   <a href={`tel:${a.phone.replace(/[^\d+]/g, "")}`} className="hover:text-uk-blue hover:underline">{a.phone}</a>
                 </td>
-                <td className={cell()}><ApplicationStatusBadge status={a.status} /></td>
+                <td className={cell()}><div className="flex flex-wrap items-center gap-1"><ApplicationStatusBadge status={a.status} /><DuplicateBadge a={a} /><RepeatBadge n={a.repeatCount} phoneDiffers={a.phoneDiffers} /></div></td>
+                <td className={cell()}><AiInterviewCell ai={a.ai} /></td>
+                <td className={cell()}><RecordingCell ai={a.ai} name={a.name} /></td>
+                <td className={cell()}><StageBadge stage={a.stage} /></td>
                 <td className={cell()}>{a.joiningDate ? formatPostedDate(a.joiningDate) : muted}</td>
                 <td className={cell("text-uk-muted")}>{formatApplicationDate(a.createdAt)}</td>
                 <td className={cell()}>{a.source || muted}</td>
@@ -430,7 +543,7 @@ function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; 
                       aria-label={`View ${a.name}'s CV`}
                       className="inline-flex h-8 items-center gap-1.5 rounded-md border border-uk-line px-2.5 text-xs font-medium text-uk-body transition-colors hover:border-uk-blue/50 hover:text-uk-blue"
                     >
-                      <Eye className="h-3.5 w-3.5" /> View
+                      <Icon k="eye" className="h-3.5 w-3.5" /> View
                     </a>
                     <a
                       href={`${resume}?download`}
@@ -438,7 +551,7 @@ function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; 
                       aria-label={`Download ${a.name}'s CV`}
                       className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-uk-line text-uk-body transition-colors hover:border-uk-blue/50 hover:text-uk-blue"
                     >
-                      <Download className="h-3.5 w-3.5" />
+                      <Icon k="download" className="h-3.5 w-3.5" />
                     </a>
                   </div>
                 </td>
@@ -454,9 +567,10 @@ function ApplicationsTable({ f, items, showPosition, first }: { f: ListFilters; 
 /** Status tabs with a date box beside them, search, the applications and paging. */
 export function ApplicationsList({
   filters: f, items, total, counts, page, today, noneYet, dbError, showPosition = true, view = "grid", viewSwitch = false, statusTabs = true,
+  canEmail = false, exportRoles, defaultExportRoles = [],
 }: {
   filters: ListFilters;
-  items: Application[];
+  items: ListedApplication[];
   total: number;
   counts: ApplicationCounts;
   page: number;
@@ -472,6 +586,12 @@ export function ApplicationsList({
   viewSwitch?: boolean;
   /** show the status tabs (off when the page picks the status itself, e.g. Application status) */
   statusTabs?: boolean;
+  /** email is set up for this user (bulk status emails) */
+  canEmail?: boolean;
+  /** the roles offered by Export (none: no Export button) */
+  exportRoles?: ExportRole[];
+  /** roles ticked when Export opens (e.g. the role the page shows) */
+  defaultExportRoles?: string[];
 }) {
   const tabs = [{ key: "all", label: "All" }, ...APPLICATION_STATUSES.map((s) => ({ key: s, label: applicationStatusLabel[s] }))] as const;
 
@@ -495,13 +615,19 @@ export function ApplicationsList({
             <DateModeSwitch mode={f.dates.mode} from={f.dates.from} to={f.dates.to} />
           </>
         )}
+        {/* CSV of these applications: the role(s) to include and this page's filters */}
+        {exportRoles && <ExportApplications roles={exportRoles} defaultRoles={defaultExportRoles} filters={exportFilters(f)} />}
       </div>
+      {/* Previous / Next on the application page follow this list */}
+      <ApplicantOrder items={items.map((a) => ({ id: a.id, name: a.name }))} />
       {/* data-wide: with the Grid / Table switch, both views get the whole screen width (the admin page drops its width limit) */}
       <section data-wide={viewSwitch || undefined} className="rounded-2xl border border-uk-line bg-uk-card">
+        <IconSprite />
         <div className="flex flex-wrap items-center gap-1.5 border-b border-uk-line p-3">
           {statusTabs && (
           <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter by status">
-            {tabs.map((t) => {
+            {/* Statuses with nobody in them are hidden (QA: 7 tabs at 0); "All" and the open tab always show. */}
+            {tabs.filter((t) => t.key === "all" || f.status === t.key || (counts[t.key] ?? 0) > 0).map((t) => {
               const active = f.status === t.key;
               return (
                 <Link
@@ -542,6 +668,7 @@ export function ApplicationsList({
           {Object.entries(f.keep ?? {}).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
           {customSize(f) && <input type="hidden" name="per" value={String(f.pageSize)} />}
           {f.status !== "all" && <input type="hidden" name="status" value={f.status} />}
+          {isNeedsActionKey(f.needs) && <input type="hidden" name="needs" value={f.needs} />}
           {!f.lockDates && f.dates.mode === "range" && <input type="hidden" name="mode" value="range" />}
           {!f.lockDates && f.dates.from && <input type="hidden" name="from" value={f.dates.from} />}
           {!f.lockDates && f.dates.to && <input type="hidden" name="to" value={f.dates.to} />}
@@ -550,7 +677,7 @@ export function ApplicationsList({
               const v = f.columns?.[k as keyof ColumnFilters];
               return v ? <input key={param} type="hidden" name={param} value={v} /> : null;
             })}
-          <label className="relative min-w-52 flex-1">
+          <label className="relative min-w-52 flex-1 basis-full">
             <span className="sr-only">Search applications</span>
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-uk-muted" />
             <input
@@ -561,11 +688,39 @@ export function ApplicationsList({
               className="h-10 w-full rounded-lg border border-input bg-transparent pl-9 pr-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             />
           </label>
+          {/* AI interview: minimum score (applies with Search / Enter), result, recording and sort (at once) */}
+          <label className="flex items-center gap-2 text-sm text-uk-body">
+            <span className="whitespace-nowrap">AI score from</span>
+            {/* applies with Search / Enter, or when the box is left (as GrowthValley) */}
+            <AiMinInput value={f.ai?.aiMin ?? ""} />
+          </label>
+          <AutoSubmitSelect
+            id="ai-result"
+            name="aiResult"
+            value={f.ai?.aiResult ?? ""}
+            label="AI interview result"
+            options={[{ value: "", label: "Any AI result" }, ...Object.entries(AI_RESULT_FILTER_LABELS).map(([value, label]) => ({ value, label }))]}
+          />
+          <AutoSubmitSelect
+            id="ai-recording"
+            name="aiRecording"
+            value={f.ai?.aiRecording ?? ""}
+            label="AI interview recording"
+            options={[{ value: "", label: "Recording: any" }, ...Object.entries(AI_RECORDING_FILTER_LABELS).map(([value, label]) => ({ value, label: `Recording: ${label.toLowerCase()}` }))]}
+          />
+          <AutoSubmitSelect
+            id="app-sort"
+            name="sort"
+            value={f.ai?.sort === "ai_score" ? "ai_score" : ""}
+            label="Sort"
+            highlight={false}
+            options={[{ value: "", label: APPLICATION_SORT_LABELS.newest }, { value: "ai_score", label: APPLICATION_SORT_LABELS.ai_score }]}
+          />
           <button type="submit" className="h-10 rounded-lg border border-uk-line px-4 text-sm font-medium text-uk-body transition-colors hover:bg-uk-surface-2 hover:text-uk-heading">
             Search
           </button>
-          {f.q.trim() && (
-            <Link href={listHref(f, { q: null, page: 1 })} className="text-sm text-uk-muted hover:text-uk-heading">
+          {(f.q.trim() || hasAiFilters(f.ai) || f.ai?.sort) && (
+            <Link href={listHref({ ...f, ai: undefined }, { q: null, page: 1 })} className="text-sm text-uk-muted hover:text-uk-heading">
               Clear
             </Link>
           )}
@@ -584,13 +739,17 @@ export function ApplicationsList({
             {dbError
               ? "No data."
               : f.lockDates && counts.all === 0 && !f.q.trim()
-                ? "No applications have come in today yet. They appear here as soon as someone applies."
+                ? isYesterday(f)
+                  ? "No applications came in yesterday."
+                  : "No applications have come in today yet. They appear here as soon as someone applies."
                 : f.dates.from ? `No applications ${f.dates.to ? "between" : "on"} ${datesLabel(f.dates)} match these filters.` : "No applications match these filters."}
           </p>
         ) : (
           <>
             {view === "table" ? (
-              <ApplicationsTable f={f} items={items} showPosition={showPosition} first={(page - 1) * f.pageSize + 1} />
+              <BulkProvider ids={items.map((a) => a.id)} names={Object.fromEntries(items.map((a) => [a.id, a.name]))} canEmail={canEmail}>
+                <ApplicationsTable f={f} items={items} showPosition={showPosition} first={(page - 1) * f.pageSize + 1} />
+              </BulkProvider>
             ) : (
               <ApplicationCards items={items} showPosition={showPosition} />
             )}
@@ -602,3 +761,30 @@ export function ApplicationsList({
     </>
   );
 }
+
+/** Today's applications showing yesterday's (?day=yesterday). */
+const isYesterday = (f: ListFilters) => !!f.lockDates && f.keep?.day === "yesterday";
+
+/** The list's filters as address parameters, for Export. */
+function exportFilters(f: ListFilters): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (f.status !== "all") out.status = f.status;
+  if (f.q.trim()) out.q = f.q.trim();
+  if (f.dates.from) {
+    out.from = f.dates.from;
+    if (f.dates.to) {
+      out.mode = "range";
+      out.to = f.dates.to;
+    }
+  }
+  for (const [k, param] of Object.entries(COLUMN_PARAMS)) {
+    const v = f.columns?.[k as keyof ColumnFilters];
+    if (v) out[param] = v;
+  }
+  if (isNeedsActionKey(f.needs)) out.needs = f.needs;
+  Object.assign(out, aiParams(f.ai));
+  return out;
+}
+
+/** Every role with its application count, for Export's role picker. */
+export const exportRolesOf = (rows: RoleRow[]): ExportRole[] => rows.map((r) => ({ position: r.position, status: r.status, total: r.total }));

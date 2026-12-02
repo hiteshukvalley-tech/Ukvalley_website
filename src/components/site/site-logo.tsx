@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { HeaderContent } from "@/lib/site-content-schema";
+import { ukText } from "@/lib/texts";
 
 /**
  * The site logo, shared by the header and footer (Admin → Header): the logo
@@ -28,7 +29,9 @@ export function SiteLogo({
   place?: "header" | "footer";
 }) {
   if (c.logoImage) {
-    const alt = `${c.logoName} ${c.logoSub}`.trim();
+    // A plain string (not `text`, which may return an element): ukText works on
+    // the server and, once TextsProvider has loaded the overrides, in the browser.
+    const alt = ukText(`${c.logoName} ${c.logoSub}`.trim());
     // Standard size 48px tall on phones, 56px from sm — scaled by the admin's
     // size setting, with the width cap growing in step so wide logos keep their shape.
     const cls =

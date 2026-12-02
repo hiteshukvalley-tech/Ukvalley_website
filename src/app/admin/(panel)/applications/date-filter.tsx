@@ -55,6 +55,12 @@ export function DateModeSwitch({ mode, from, to }: Dates) {
   );
 }
 
+/** The day before a YYYY-MM-DD date. */
+function dayBefore(ymd: string) {
+  const t = Date.parse(`${ymd}T00:00:00Z`);
+  return Number.isNaN(t) ? "" : new Date(t - 86400000).toISOString().slice(0, 10);
+}
+
 const box =
   "h-9 cursor-pointer rounded-lg border bg-transparent px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -93,8 +99,29 @@ function DateBox({ id, label, value, min, max, onPick }: {
  */
 export function DateBoxes({ mode, from, to, max }: Dates & { max: string }) {
   const go = useDateNav();
+  // Quick days (as GrowthValley): one click shows that single day (India time: `max` is today
+  // there); clicking the day already picked clears it.
+  const quick: [string, string][] = [["Today", max], ["Yesterday", dayBefore(max)]];
+  const picked = to ? "" : from;
   return (
     <div className="ml-auto flex flex-wrap items-center gap-1.5">
+      <div role="group" aria-label="Quick days" className="inline-flex rounded-lg border border-uk-line bg-uk-surface-2 p-0.5">
+        {quick.map(([label, d]) => (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={picked === d}
+            onClick={() => go({ mode: "single", from: picked === d ? "" : d, to: "" })}
+            className={
+              picked === d
+                ? "h-8 rounded-md bg-uk-card px-2.5 text-sm font-semibold text-uk-blue shadow-sm"
+                : "h-8 rounded-md px-2.5 text-sm font-medium text-uk-muted transition-colors hover:text-uk-heading"
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       {mode === "single" ? (
         <DateBox id="applications-date" label="Show applications sent on this date" value={from} max={max} onPick={(v) => go({ mode, from: v, to: "" })} />
       ) : (

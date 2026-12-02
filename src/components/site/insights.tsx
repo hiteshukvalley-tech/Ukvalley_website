@@ -99,8 +99,9 @@ export async function Insights({ content: c }: { content: HomeContent["insights"
                 <BookOpen className="h-3.5 w-3.5" />
                 {ukText(c.libraryBadge)}
               </span>
-              <span className="font-heading text-3xl font-bold leading-none text-uk-white">
-                {ukText(insights.length)}
+              {/* how many posts there are: worked out, not a text to edit (data-scan-skip) */}
+              <span className="font-heading text-3xl font-bold leading-none text-uk-white" data-scan-skip="">
+                {insights.length}
               </span>
             </div>
 
@@ -118,8 +119,8 @@ export async function Insights({ content: c }: { content: HomeContent["insights"
                   className="inline-flex items-center gap-1.5 rounded-full bg-uk-white/10 px-3 py-1 text-xs font-medium text-uk-white"
                 >
                   {ukText(c.name)}
-                  <span className="rounded-full bg-uk-white/20 px-1.5 text-[0.65rem] font-bold">
-                    {ukText(c.count)}
+                  <span className="rounded-full bg-uk-white/20 px-1.5 text-[0.65rem] font-bold" data-scan-skip="">
+                    {c.count}
                   </span>
                 </li>
               ))}

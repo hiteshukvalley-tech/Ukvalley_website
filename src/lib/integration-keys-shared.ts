@@ -8,9 +8,9 @@
 // the admin, because they are needed before the database can be read or are
 // fixed when the site is built: MONGODB_URI, MONGODB_DB, AUTH_SECRET,
 // ADMIN_EMAIL, ADMIN_PASSWORD, SITE_URL, API_URL and every NEXT_PUBLIC_* value.
-// The HR mail server (SMTP) has its own form in Site settings.
+// The company mail server (SMTP) is a service of its own in Connected services (sets, as on GrowthValley).
 
-export type KeyGroup = "claude" | "speech" | "links" | "google" | "whatsapp" | "recordings";
+export type KeyGroup = "claude" | "speech" | "links" | "google" | "whatsapp" | "recordings" | "r2" | "smtp";
 
 export type KeyDef = {
   name: string;
@@ -34,7 +34,9 @@ export const KEY_GROUPS: { key: KeyGroup; title: string; description: string }[]
   { key: "google", title: "Google Calendar", description: "An OAuth web client from Google Cloud Console with the Calendar API turned on. After saving, connect the calendar in AI interviews → Settings. Changing the client ID disconnects the current calendar." },
   { key: "whatsapp", title: "WhatsApp Business (Meta Cloud API)", description: "From Meta for Developers → your app → WhatsApp → API setup. Message templates must be approved in WhatsApp Manager." },
   { key: "recordings", title: "Interview recordings", description: "Where recordings are kept. Every recording is encrypted before it is stored, in MongoDB or a private S3 bucket." },
+  { key: "r2", title: "Cloudflare R2 (S3-compatible storage)", description: "A private Cloudflare R2 bucket (or any S3-compatible store) for résumés and AI interview recordings. Choose it in Settings → File storage." },
   { key: "links", title: "Interview links", description: "The address candidates open their interview on." },
+  { key: "smtp", title: "Company email (SMTP)", description: "The company mailbox that sends every automatic email." },
 ];
 
 const noSpaces = (label: string, min = 8, max = 500) => (v: string) =>
@@ -119,7 +121,7 @@ export const KEY_DEFS: KeyDef[] = [
   },
   {
     name: "RECORDING_STORAGE", label: "Storage", group: "recordings", secret: false, defaultValue: "gridfs",
-    hint: "Recordings already saved stay where they are and keep playing.",
+    hint: "Used until a place is chosen in Settings → File storage (which also offers Cloudflare R2). Recordings already saved stay where they are and keep playing.",
     options: [
       { value: "gridfs", label: "MongoDB (GridFS), default" },
       { value: "s3", label: "Amazon S3 (private bucket)" },
@@ -148,8 +150,87 @@ export const KEY_DEFS: KeyDef[] = [
   },
   {
     name: "RECORDING_ENCRYPTION_KEY", label: "Recording encryption key", group: "recordings", secret: true,
-    hint: "Optional extra key for encrypting recordings (at least 16 characters). It can only be set or changed while no recordings are stored: a different key could not open the ones already saved.",
+    hint: "Optional extra key for encrypting recordings (at least 16 characters). It can only be set or changed while no recordings are stored: a different key could not open the ones already saved. To change the key later, add one in Settings → Recording encryption keys (older recordings keep their own key).",
     check: (v) => (v.length < 16 ? "Use at least 16 characters." : v.length > 200 ? "Use at most 200 characters." : null),
+  },
+  // Cloudflare R2 (GrowthValley's "Recording storage (Cloudflare R2)"): any S3-compatible store.
+  {
+    name: "R2_ACCOUNT_ID", label: "Account ID", group: "r2", secret: false, placeholder: "0123456789abcdef0123456789abcdef",
+    hint: "Cloudflare dashboard → R2 → Account ID (or leave empty and give the endpoint below).",
+    check: (v) => (/^[A-Za-z0-9-]{6,64}$/.test(v) ? null : "Use the account ID exactly (letters, numbers and dashes)."),
+  },
+  {
+    name: "R2_ACCESS_KEY_ID", label: "Access key ID", group: "r2", secret: true,
+    hint: "R2 → Manage API tokens → token with Object Read & Write on the bucket.",
+    check: noSpaces("The access key ID", 8, 128),
+  },
+  {
+    name: "R2_SECRET_ACCESS_KEY", label: "Secret access key", group: "r2", secret: true,
+    hint: "Shown once, when the token is created.",
+    check: noSpaces("The secret access key", 16, 256),
+  },
+  {
+    name: "R2_BUCKET", label: "Bucket name", group: "r2", secret: false, placeholder: "ukvalley-files",
+    hint: "A private bucket (never public).",
+    check: (v) => (/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(v) ? null : "Use the bucket name exactly (lowercase letters, numbers, dots and dashes)."),
+  },
+  {
+    name: "R2_ENDPOINT", label: "Endpoint (optional)", group: "r2", secret: false, placeholder: "https://<account>.r2.cloudflarestorage.com",
+    hint: "Only for other S3-compatible stores; R2 needs just the account ID.",
+    check: (v) => (/^https?:\/\/[^\s]+$/.test(v) && v.length <= 300 ? null : "Enter a full address starting with https://"),
+  },
+  {
+    name: "R2_REGION", label: "Region (optional)", group: "r2", secret: false, defaultValue: "auto", placeholder: "auto",
+    hint: "auto for R2.",
+    check: (v) => (/^[a-z0-9-]{2,40}$/.test(v) ? null : "Use a region such as auto."),
+  },
+  // Company email (SMTP): GrowthValley's "Company email (SMTP)" in Connected services.
+  {
+    name: "SMTP_HOST", label: "SMTP server", group: "smtp", secret: false, placeholder: "smtp.gmail.com",
+    hint: "The mail server's name, e.g. smtp.gmail.com or smtp.zoho.in.",
+    check: (v) => (/^(?=.{1,200}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i.test(v) ? null : "A server name such as smtp.gmail.com."),
+  },
+  {
+    name: "SMTP_PORT", label: "Port", group: "smtp", secret: false, defaultValue: "465",
+    hint: "465 with SSL/TLS, or 587 with STARTTLS.",
+    options: [
+      { value: "465", label: "465 (SSL/TLS)" },
+      { value: "587", label: "587 (STARTTLS)" },
+      { value: "25", label: "25" },
+      { value: "2525", label: "2525" },
+    ],
+    check: (v) => (["465", "587", "25", "2525"].includes(v) ? null : "Use port 465 (SSL/TLS), 587 (STARTTLS), 25 or 2525."),
+  },
+  {
+    name: "SMTP_SECURITY", label: "Security", group: "smtp", secret: false, defaultValue: "auto",
+    hint: "Automatic: SSL/TLS on port 465, STARTTLS on the others.",
+    options: [
+      { value: "auto", label: "Automatic (from the port)" },
+      { value: "ssl", label: "SSL/TLS" },
+      { value: "starttls", label: "STARTTLS" },
+      { value: "none", label: "None (test servers only)" },
+    ],
+    check: (v) => (["auto", "ssl", "starttls", "none"].includes(v) ? null : "Choose the security."),
+  },
+  {
+    name: "SMTP_USER", label: "User (email address)", group: "smtp", secret: false, placeholder: "hr@ukvalley.com",
+    hint: "The mailbox's full email address.",
+    check: (v) => (v.length > 200 ? "At most 200 characters." : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? null : "The SMTP user is usually the full email address."),
+  },
+  {
+    name: "SMTP_PASS", label: "Password / app password", group: "smtp", secret: true,
+    hint: "For Gmail / Google Workspace: an App password (16 letters), not the normal password.",
+    check: (v) => (v.length > 300 ? "At most 300 characters." : null),
+  },
+  {
+    name: "SMTP_FROM_NAME", label: "Sender name (optional)", group: "smtp", secret: false, placeholder: "Ukvalley HR",
+    hint: "The name shown to people who get the emails. Empty: the address only.",
+    check: (v) => (v.length > 100 ? "At most 100 characters." : null),
+  },
+  {
+    name: "SMTP_FROM_EMAIL", label: "Sender address (optional)", group: "smtp", secret: false, placeholder: "hr@ukvalley.com",
+    hint: "Empty: the user address. Gmail only sends from the signed-in address.",
+    check: (v) => (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v) ? null : "Enter a valid email address, or leave it empty."),
   },
   {
     name: "INTERVIEW_BASE_URL", label: "Interview link address", group: "links", secret: false, placeholder: "https://www.ukvalley.com",
@@ -168,6 +249,12 @@ export const KEY_DEFS: KeyDef[] = [
 ];
 
 export const KEY_NAMES = KEY_DEFS.map((d) => d.name);
+
+/**
+ * Keys edited in Settings → AI assistant instead of this form (several saved
+ * Claude keys, one in use, and the model; see ai-keys.ts).
+ */
+export const AI_SECTION_KEYS: readonly string[] = ["ANTHROPIC_API_KEY", "AI_INTERVIEW_MODEL"];
 export type KeyName = (typeof KEY_DEFS)[number]["name"];
 export const keyDef = (name: string) => KEY_DEFS.find((d) => d.name === name);
 

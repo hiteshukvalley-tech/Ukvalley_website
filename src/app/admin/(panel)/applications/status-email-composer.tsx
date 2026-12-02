@@ -6,6 +6,9 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { AdminSelect } from "@/components/admin/admin-select";
 import { applicationStatusLabel, isInterviewStatus, type ApplicationStatus } from "@/lib/applications-validation";
+import { EmailAssistant } from "@/components/admin/email-assistant";
+import { InterviewersEditor } from "@/components/admin/interviewers-editor";
+import type { Interviewer } from "@/lib/interview-team";
 import {
   OFFICE_ADDRESS, SIGNATURE, STATUS_EMAIL_BODY_MAX, STATUS_EMAIL_SUBJECT_MAX, STATUS_FIELDS, renderApplicantEmail,
   type EditableEmail, type EmailApplicant, type EmailBrand, type Extras,
@@ -16,6 +19,22 @@ const fieldClass =
 
 const isUrl = (s: string) => /^https?:\/\/\S+$/i.test(s.trim());
 
+/**
+ * GrowthValley's character count under a text box: "120 / 200 characters · 80 left",
+ * amber near the limit, red at it.
+ */
+export function CharCount({ value, max, id }: { value: string; max: number; id?: string }) {
+  const used = value.length;
+  const left = max - used;
+  const near = left <= max * 0.1;
+  const tone = left <= 0 ? "font-semibold text-destructive" : near ? "text-amber-700 dark:text-amber-400" : "text-uk-muted";
+  return (
+    <span id={id} className={`mt-1 block text-right text-[11px] tabular-nums ${tone}`} aria-live={near ? "polite" : "off"}>
+      {used} / {max} characters · {left > 0 ? `${left} left` : "limit reached"}
+    </span>
+  );
+}
+
 function ErrorText({ id, msg }: { id: string; msg?: string }) {
   return msg ? <p id={id} role="alert" className="text-xs text-destructive">{msg}</p> : null;
 }
@@ -25,8 +44,18 @@ function ErrorText({ id, msg }: { id: string; msg?: string }) {
  * details for that status, the editable subject, opening and closing, and a
  * live preview of the finished email. Controlled by the application form.
  */
+/** The interview team, owned by the application form (shared with the quick interview fields). */
+export type TeamState = {
+  interviewers: Interviewer[];
+  setInterviewers: (v: Interviewer[]) => void;
+  duration: number;
+  setDuration: (m: number) => void;
+  notify: boolean;
+  setNotify: (on: boolean) => void;
+};
+
 export function StatusEmailComposer({
-  status, applicant, brand, value, extras, edited, errors, onChange, onExtra, onReset,
+  status, applicant, brand, value, extras, edited, errors, onChange, onExtra, onReset, team,
 }: {
   status: ApplicationStatus;
   applicant: EmailApplicant;
@@ -38,13 +67,20 @@ export function StatusEmailComposer({
   onChange: (next: EditableEmail) => void;
   onExtra: (key: string, v: string) => void;
   onReset: () => void;
+  team?: TeamState;
 }) {
   const label = applicationStatusLabel[status];
   const fields = STATUS_FIELDS[status];
   const [preview, setPreview] = useState(true);
+  // The preview shows the interviewers and length too (as they are saved with the interview).
+  const shown = useMemo(() => {
+    if (!team || !isInterviewStatus(status) || !fields.length) return extras;
+    const people = team.interviewers.filter((p) => p.name.trim() || p.email.trim());
+    return { ...extras, interviewDuration: String(team.duration), ...(people.length ? { interviewers: JSON.stringify(people) } : {}) };
+  }, [extras, team, status, fields.length]);
   const rendered = useMemo(
-    () => renderApplicantEmail({ status, applicant, email: value, extras, brand }),
-    [status, applicant, value, extras, brand]
+    () => renderApplicantEmail({ status, applicant, email: value, extras: shown, brand }),
+    [status, applicant, value, shown, brand]
   );
 
   return (
@@ -97,7 +133,7 @@ export function StatusEmailComposer({
                     <input
                       {...common}
                       type={f.type}
-                      maxLength={500}
+                      maxLength={f.key === "interviewVenue" ? 300 : 500}
                       placeholder={f.placeholder}
                       onChange={(e) => onExtra(f.key, e.target.value)}
                       onClick={(e) => {
@@ -112,6 +148,19 @@ export function StatusEmailComposer({
                 </div>
               );
             })}
+            {isInterviewStatus(status) && team && (
+              <InterviewersEditor
+                idPrefix="f-iv"
+                value={team.interviewers}
+                onChange={team.setInterviewers}
+                errors={errors}
+                duration={team.duration}
+                onDuration={team.setDuration}
+                notify={team.notify}
+                onNotify={team.setNotify}
+                formFields={false}
+              />
+            )}
           </div>
         </fieldset>
       )}
@@ -129,6 +178,8 @@ export function StatusEmailComposer({
         )}
       </div>
 
+      <EmailAssistant status={status} name={applicant.name} position={applicant.position} value={value} onApply={(email) => onChange({ ...value, ...email })} />
+
       <div className="space-y-2">
         <label htmlFor="f-emailSubject" className="text-sm font-medium text-uk-heading">Subject</label>
         <Input
@@ -138,8 +189,9 @@ export function StatusEmailComposer({
           onChange={(e) => onChange({ ...value, subject: e.target.value })}
           maxLength={STATUS_EMAIL_SUBJECT_MAX}
           aria-invalid={errors.emailSubject ? true : undefined}
-          aria-describedby={errors.emailSubject ? "f-emailSubject-err" : undefined}
+          aria-describedby={errors.emailSubject ? "f-emailSubject-err f-emailSubject-count" : "f-emailSubject-count"}
         />
+        <CharCount id="f-emailSubject-count" value={value.subject} max={STATUS_EMAIL_SUBJECT_MAX} />
         <ErrorText id="f-emailSubject-err" msg={errors.emailSubject} />
       </div>
 
@@ -153,8 +205,9 @@ export function StatusEmailComposer({
           onChange={(e) => onChange({ ...value, message: e.target.value })}
           maxLength={STATUS_EMAIL_BODY_MAX}
           aria-invalid={errors.emailMessage ? true : undefined}
-          aria-describedby={errors.emailMessage ? "f-emailMessage-err" : "f-emailMessage-hint"}
+          aria-describedby={`${errors.emailMessage ? "f-emailMessage-err" : "f-emailMessage-hint"} f-emailMessage-count`}
         />
+        <CharCount id="f-emailMessage-count" value={value.message} max={STATUS_EMAIL_BODY_MAX} />
         {errors.emailMessage ? (
           <ErrorText id="f-emailMessage-err" msg={errors.emailMessage} />
         ) : (
@@ -174,8 +227,9 @@ export function StatusEmailComposer({
           onChange={(e) => onChange({ ...value, closing: e.target.value })}
           maxLength={STATUS_EMAIL_BODY_MAX}
           aria-invalid={errors.emailClosing ? true : undefined}
-          aria-describedby={errors.emailClosing ? "f-emailClosing-err" : "f-emailClosing-hint"}
+          aria-describedby={`${errors.emailClosing ? "f-emailClosing-err" : "f-emailClosing-hint"} f-emailClosing-count`}
         />
+        <CharCount id="f-emailClosing-count" value={value.closing} max={STATUS_EMAIL_BODY_MAX} />
         {errors.emailClosing ? (
           <ErrorText id="f-emailClosing-err" msg={errors.emailClosing} />
         ) : (

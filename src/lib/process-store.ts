@@ -69,9 +69,10 @@ const cachedHasAny = unstable_cache(
 export async function getProcessSteps(): Promise<ProcessStep[]> {
   if (!hasDatabaseUrl()) return builtIn;
   try {
-    if (!(await cachedHasAny())) return builtIn;
-    const published = await cachedPublished();
-    return published;
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
+    // Drafts are never shown, even when every item is a draft.
+    return hasAny ? published : builtIn;
   } catch {
     return builtIn;
   }

@@ -1,6 +1,8 @@
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
 import { INTERVIEW_STATUSES, isInterviewStatus, type ApplicationStatus } from "@/lib/applications-validation";
-import type { InterviewCancellation, StatusEmailRecord } from "@/lib/applications-store";
+import type { InterviewCalendar, InterviewCancellation, StatusEmailRecord } from "@/lib/applications-store";
+import { durationOf, interviewersOf, type Interviewer } from "@/lib/interview-team";
+import { interviewStart, interviewZoneOf } from "@/lib/interview-zone";
 
 // Interviews come from the job applications: when HR moves an applicant to
 // "Interview Scheduled", "Interview Rescheduled" or "Next Round" (or, before
@@ -37,6 +39,31 @@ export type Interview = {
   cancelReason: string;
   /** every detail of the latest interview entry (round, interviewer…), kept when rescheduling */
   details: Record<string, string>;
+  /** as GrowthValley's Daily interviews: the team, length, round, invites, reminders and every change */
+  round: string;
+  duration: number;
+  interviewers: Interviewer[];
+  /** interviewer addresses holding the calendar invite, and how the last send went */
+  calendar: { invited: string[]; lastResult?: "sent" | "failed" | "partial"; lastError?: string };
+  /** reminder emails sent for this interview time */
+  reminders: { day?: Date; hour?: Date };
+  history: InterviewHistoryEvent[];
+  candidate: { experience: string; location: string; currentCompany: string; noticePeriod: string; expectedSalary: string; portfolio: string; appliedAt: Date | null };
+};
+
+export type InterviewHistoryEvent = {
+  /** as GrowthValley: "updated" = mode, venue, length, agenda or round changed; "interviewers" = only the team changed */
+  kind: "scheduled" | "rescheduled" | "updated" | "interviewers" | "cancelled";
+  /** the interview's day and time after this change ("YYYY-MM-DD HH:MM") */
+  when: string;
+  /** rescheduled: the day and time before ("YYYY-MM-DD HH:MM") */
+  previousWhen?: string;
+  mode: string;
+  reason: string;
+  interviewers: string;
+  by: string;
+  at: Date;
+  emailed: boolean;
 };
 
 type Doc = {
@@ -48,7 +75,65 @@ type Doc = {
   status: ApplicationStatus;
   statusEmails?: StatusEmailRecord[];
   interviewCancelled?: InterviewCancellation;
+  interviewCancellations?: InterviewCancellation[];
+  interviewCalendar?: InterviewCalendar;
+  interviewReminders?: { key: string; day?: Date; hour?: Date };
+  experience?: string;
+  location?: string;
+  currentCompany?: string;
+  noticePeriod?: string;
+  expectedSalary?: string;
+  portfolio?: string;
+  createdAt?: Date;
 };
+
+const whenOf = (x?: Record<string, string>) => `${x?.interviewDate ?? ""} ${x?.interviewTime ?? ""}`.trim();
+const peopleKey = (x?: Record<string, string>) => JSON.stringify(interviewersOf(x).map((p) => [p.email.toLowerCase(), p.name, p.phone]));
+const placeKey = (x: Record<string, string> = {}) =>
+  JSON.stringify([x.interviewMode ?? "", x.interviewVenue ?? "", durationOf(x), x.interviewAgenda ?? "", x.interviewRound ?? ""]);
+
+/**
+ * Every schedule, reschedule, change and cancellation, oldest first (as
+ * GrowthValley's careerService nextInterview): a new time (or an interview set
+ * again after a cancel) is "rescheduled" with the time before; otherwise a new
+ * mode / venue / length / agenda / round is "updated", new interviewers only
+ * "interviewers"; an entry that changed nothing is not listed.
+ */
+function historyOf(d: Doc, sent: StatusEmailRecord[]): InterviewHistoryEvent[] {
+  const cancels = d.interviewCancellations?.length ? d.interviewCancellations : d.interviewCancelled ? [d.interviewCancelled] : [];
+  const out: InterviewHistoryEvent[] = [];
+  sent.forEach((e, i) => {
+    const prev = sent[i - 1];
+    let kind: InterviewHistoryEvent["kind"] | null = "scheduled";
+    if (prev) {
+      const t0 = new Date(prev.sentAt).getTime();
+      const t1 = new Date(e.sentAt).getTime();
+      const cancelledBetween = cancels.some((c) => {
+        const t = new Date(c.at).getTime();
+        return t >= t0 && t <= t1;
+      });
+      kind =
+        cancelledBetween || whenOf(prev.details) !== whenOf(e.details) ? "rescheduled"
+        : placeKey(prev.details) !== placeKey(e.details) ? "updated"
+        : peopleKey(prev.details) !== peopleKey(e.details) ? "interviewers"
+        : null;
+    }
+    if (!kind) return;
+    out.push({
+      kind,
+      when: whenOf(e.details),
+      ...(kind === "rescheduled" && prev ? { previousWhen: whenOf(prev.details) } : {}),
+      mode: e.details?.interviewMode ?? "",
+      reason: kind === "rescheduled" || kind === "updated" ? (e.details?.rescheduleReason ?? "") : "",
+      interviewers: interviewersOf(e.details).map((p) => p.name).join(", "),
+      by: e.sentBy,
+      at: new Date(e.sentAt),
+      emailed: e.emailed !== false,
+    });
+  });
+  for (const c of cancels) out.push({ kind: "cancelled", when: "", mode: "", reason: c.reason ?? "", interviewers: "", by: c.by, at: new Date(c.at), emailed: false });
+  return out.sort((a, b) => a.at.getTime() - b.at.getTime());
+}
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -81,6 +166,16 @@ function interviewOf(d: Doc): Interview | null {
     cancelled,
     cancelReason: cancelled ? (cancel?.reason ?? "").trim() : "",
     details: { ...x },
+    round: (x.interviewRound ?? "").trim(),
+    duration: durationOf(x),
+    interviewers: interviewersOf(x),
+    calendar: { invited: d.interviewCalendar?.invited ?? [], lastResult: d.interviewCalendar?.lastResult, lastError: d.interviewCalendar?.lastError },
+    reminders: d.interviewReminders?.key === `${x.interviewDate}T${x.interviewTime}` ? { day: d.interviewReminders.day, hour: d.interviewReminders.hour } : {},
+    history: historyOf(d, sent),
+    candidate: {
+      experience: d.experience ?? "", location: d.location ?? "", currentCompany: d.currentCompany ?? "", noticePeriod: d.noticePeriod ?? "",
+      expectedSalary: d.expectedSalary ?? "", portfolio: d.portfolio ?? "", appliedAt: d.createdAt ?? null,
+    },
   };
 }
 
@@ -131,7 +226,12 @@ export async function listInterviews(query: { from: string; to: string; q?: stri
         },
         { $match: { $expr: { $and: [{ $gte: [trimmed("$_interview.details.interviewDate"), from] }, { $lte: [trimmed("$_interview.details.interviewDate"), to] }] } } },
         { $limit: 2000 },
-        { $project: { name: 1, email: 1, phone: 1, position: 1, status: 1, statusEmails: 1, interviewCancelled: 1 } },
+        {
+          $project: {
+            name: 1, email: 1, phone: 1, position: 1, status: 1, statusEmails: 1, interviewCancelled: 1, interviewCancellations: 1, interviewCalendar: 1,
+            interviewReminders: 1, experience: 1, location: 1, currentCompany: 1, noticePeriod: 1, expectedSalary: 1, portfolio: 1, createdAt: 1,
+          },
+        },
       ])
       .toArray();
     const items = docs
@@ -144,10 +244,11 @@ export async function listInterviews(query: { from: string; to: string; q?: stri
   }
 }
 
-/** When an interview starts (ms since epoch), from its India-time day and HH:MM; null without a time. */
-export function interviewStartsAt(i: Pick<Interview, "date" | "time">): number | null {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(i.time);
-  if (!m) return null;
-  const t = Date.parse(`${i.date}T${m[1].padStart(2, "0")}:${m[2]}:00+05:30`);
-  return Number.isNaN(t) ? null : t;
+/**
+ * When an interview starts (ms since epoch), from its day and HH:MM in the zone it was typed in
+ * (`timeZone`, else the one saved with it, else India time); null without a time.
+ */
+export function interviewStartsAt(i: Pick<Interview, "date" | "time"> & { details?: Record<string, string> }, timeZone?: string): number | null {
+  const d = interviewStart(i.date, i.time, timeZone ?? interviewZoneOf(i.details));
+  return d ? d.getTime() : null;
 }

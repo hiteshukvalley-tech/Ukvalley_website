@@ -15,7 +15,7 @@ import { mkdirSync } from "node:fs";
 import { randomBytes, scrypt } from "node:crypto";
 import puppeteer from "puppeteer-core";
 import { MongoClient } from "mongodb";
-import { BASE, OWNER, check, launch, login, logout, newPage, section, sleep, summary } from "./lib.mjs";
+import { BASE, OWNER, userGesture, check, launch, login, logout, newPage, section, sleep, summary } from "./lib.mjs";
 
 const QA_URI = process.env.QA_MONGODB_URI || "mongodb://127.0.0.1:27099";
 const QA_DB = process.env.QA_DB || "ukvalley_ai_qa";
@@ -151,7 +151,7 @@ try {
   const fd = new FormData();
   const fields = {
     name: "Rahul Demo Sharma", email, phone: "+91 98111 22233", location: "Pune", position: "Senior React / Next.js Engineer",
-    experience: "4–6 years", source: "LinkedIn", currentCompany: "Acme Software", skills: "React, Next.js, Node.js, MongoDB",
+    experience: "4–6 years", source: "LinkedIn", noticePeriod: "30 days", expectedSalary: "10000", currentCompany: "Acme Software", skills: "React, Next.js, Node.js, MongoDB",
     education: "B.E. Computer Engineering", timeZone: "Asia/Kolkata", coverLetter: "I enjoy building fast web apps.", whatsappOptIn: "",
   };
   for (const [k, v] of Object.entries(fields)) fd.append(k, v);
@@ -229,14 +229,33 @@ try {
   await shot(cand, "candidate-welcome");
   check("welcome screen greets the candidate", /Hello Rahul/.test(await bodyText()));
 
+  // Steps (portal.tsx): Welcome → Consent (each item) → Device check → Ready (rules) → Start.
+  // The device check: "Allow camera and microphone", then Continue once the camera and microphone work.
+  const continueReady = () => cand.evaluate(() => [...document.querySelectorAll("button")].some((b) => /^\s*Continue\b/.test(b.textContent) && !/interview/i.test(b.textContent) && !b.disabled));
+  const passDeviceCheck = async () => {
+    await click(/Allow camera and microphone|Try again/);
+    await userGesture(cand);
+    let ok = await until(continueReady, 20_000, 300);
+    // Like a candidate would: press "Try again" if the first check failed.
+    for (let n = 0; !ok && n < 3; n++) {
+      await click(/Try again|Allow camera and microphone/);
+      await userGesture(cand);
+      ok = await until(continueReady, 10_000, 300);
+    }
+    if (ok) await cand.evaluate(() => [...document.querySelectorAll("button")].find((b) => /^\s*Continue\b/.test(b.textContent) && !/interview/i.test(b.textContent) && !b.disabled)?.click());
+    return !!ok;
+  };
+  await click(/^\s*Continue/);
+  check("consent step shown", !!(await until(async () => /Recording and privacy/.test(await bodyText()), 10_000, 300)));
   for (const box of await cand.$$("fieldset input[type=checkbox]")) await box.click();
-  await click(/^I agree$/);
-  check("consent saved", !!(await until(async () => /consent is saved/i.test(await bodyText()), 10_000, 300)));
-  await click(/Turn on camera and microphone/);
-  check("camera and microphone check passes", !!(await until(async () => /Microphone works/i.test(await bodyText()), 20_000, 300)));
+  await click(/I agree, continue/);
+  check("consent saved: device check shown", !!(await until(async () => /Check your camera and microphone/.test(await bodyText()), 10_000, 300)));
+  check("camera and microphone check passes", await passDeviceCheck(), candWarnings.slice(-2).join(" | "));
   await shot(cand, "candidate-device-check");
+  check("rules shown before the start", !!(await until(async () => /Interview rules/.test(await bodyText()), 15_000, 300)));
+  await cand.click("#agree-rules");
   await click(/Start interview/);
-  check("first question shown", !!(await cand.waitForSelector("#answer", { timeout: 60_000 }).catch(() => null)));
+  check("first question shown", !!(await cand.waitForSelector("#answer", { timeout: 90_000 }).catch(() => null)));
   await sleep(800);
   await shot(cand, "candidate-question-1");
 
@@ -245,16 +264,14 @@ try {
   await cand.type("#answer", draft);
   await sleep(700);
   await cand.reload({ waitUntil: "networkidle2" });
-  const afterReload = await bodyText();
+  const afterReload = (await until(async () => { const t = await bodyText(); return /Welcome back|Hello Rahul|Check your camera|Continue interview/.test(t) ? t : null; }, 15_000, 300)) ?? (await bodyText());
   check("after a reload the candidate continues where they stopped", /continue|Welcome back|Hello Rahul/i.test(afterReload), afterReload.slice(0, 120));
-  await click(/Turn on camera and microphone/);
-  let camOk = await until(async () => /Microphone works/i.test(await bodyText()), 15_000, 300);
-  // Like a candidate would: press "Check again" if the first check failed.
-  for (let n = 0; !camOk && n < 3; n++) {
-    await click(/Check again/);
-    camOk = await until(async () => /Microphone works/i.test(await bodyText()), 10_000, 300);
+  // "Welcome back" (camera still allowed) goes straight to Continue interview; otherwise the device check comes first.
+  if (!/Welcome back/.test(afterReload)) {
+    if (/Hello Rahul/.test(afterReload)) await click(/^\s*Continue/);
+    check("after the reload the camera works again", await passDeviceCheck(), candWarnings.slice(-2).join(" | "));
+    await until(async () => /Continue interview/.test(await bodyText()), 15_000, 300);
   }
-  check("after the reload the camera works again", !!camOk, candWarnings.slice(-2).join(" | "));
   await click(/Continue interview|Start interview/);
   await cand.waitForSelector("#answer", { timeout: 30_000 }).catch(() => null);
   const restored = await cand.evaluate(() => document.querySelector("#answer")?.value ?? "");
@@ -265,12 +282,14 @@ try {
 
   let answered = 0;
   for (let n = 0; n < 20; n++) {
+    // A follow-up or the next question may take a moment ("Preparing the next question…").
+    await until(async () => cand.evaluate(() => !!document.querySelector("#answer") || /Start the test|Saving your interview|Interview completed/.test(document.body.innerText)), 30_000, 300);
     const onQuestion = await cand.evaluate(() => !!document.querySelector("#answer"));
     if (!onQuestion) break;
     const before = await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "");
     await cand.type("#answer", `Answer ${n + 1}: I built React and Next.js apps with server rendering, hooks and MongoDB indexes, and measured the results.`);
     await click(/Submit answer/);
-    await until(async () => (await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "")) !== before, 30_000, 300);
+    await until(async () => (await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "")) !== before || !(await cand.$("#answer")), 30_000, 300);
     answered++;
   }
   check("every question answered", answered >= 5, `${answered}`);
@@ -280,15 +299,16 @@ try {
     await cand.evaluate(() => document.querySelectorAll("fieldset").forEach((f) => f.querySelector("input[type=radio]")?.click()));
     await shot(cand, "candidate-test");
     await click(/Submit test/);
-    check("test submitted", !!(await until(async () => /Submit interview/.test(await bodyText()), 20_000, 300)));
+    check("test submitted", !!(await until(async () => /Saving your interview|Interview completed/.test(await bodyText()), 20_000, 300)));
   } else check("test shown", false);
   await shot(cand, "candidate-finish");
 
-  // A reload on the last screen goes straight to Submit (no camera check, can't be locked out).
+  // No "Submit interview" button: the interview completes by itself after the last answer / the test,
+  // and a reload with everything answered shows it completed (no camera check, can't be locked out).
+  check("no Submit interview button", !(await bodyText()).includes("Submit interview"));
   await cand.reload({ waitUntil: "networkidle2" });
-  check("after a reload on the last screen, Submit is shown straight away", /Submit interview/.test(await bodyText()), (await bodyText()).slice(0, 120));
-  await click(/Submit interview/);
-  check("interview complete", !!(await until(async () => /interview is complete/i.test(await bodyText()), 120_000, 500)));
+  check("after a reload with everything answered, no camera check is asked", !/Check your camera and microphone/.test(await bodyText()), (await bodyText()).slice(0, 120));
+  check("interview complete", !!(await until(async () => /Interview completed/.test(await bodyText()), 180_000, 500)));
   await shot(cand, "candidate-complete");
   check("no script errors on the candidate's pages", candErrors.length === 0, candErrors.join(" | "));
   const thanks = await until(() => mails.some((m) => m.to.some((t) => t.includes(email)) && /Thank you for completing/i.test(plain(m.body))), 60_000);
@@ -353,22 +373,30 @@ try {
   const player = await admin.$("video");
   check("the recording player is on the page", !!player);
 
-  // HR decides through the panel's own API (same calls the buttons make).
+  // HR decides through the panel's own API (same calls the buttons make). Decisions are one of three:
+  // Next round / On hold / Not selected ("shortlist" from the API is Next round). Comments are team notes.
   const comment = await api("PUT", `/admin/api/ai-interviews/${id}/decision`, { decision: "comment", note: "Strong React answers; check system design in round 2." });
-  check("HR adds a comment", comment.status === 200, `${comment.status} ${comment.json?.error ?? ""}`);
-  const shortlist = await api("PUT", `/admin/api/ai-interviews/${id}/decision`, { decision: "shortlist", note: "Demo shortlist" });
-  check("HR shortlists the candidate", shortlist.status === 200, `${shortlist.status} ${shortlist.json?.error ?? ""}`);
+  check("HR adds a team note", comment.status === 200, `${comment.status} ${comment.json?.error ?? ""}`);
+  const shortlist = await api("PUT", `/admin/api/ai-interviews/${id}/decision`, { decision: "next_round", note: "Demo: next round", updateApplication: true });
+  check("HR moves the candidate to the next round", shortlist.status === 200, `${shortlist.status} ${shortlist.json?.error ?? ""}`);
   const app = appId ? await db.collection("applications").findOne({ _id: appId }) ?? await db.collection("applications").findOne({ id: appId }) : null;
   check("the application moved to Shortlisted", app?.status === "shortlisted", `${app?.status}`);
   const afterDecision = await visit(admin, `/admin/ai-interviews/${id}`, "owner-after-decision");
-  check("the decision shows on the interview page", /shortlist/i.test(afterDecision.text));
+  check("the decision shows on the interview page", /Next round/.test(afterDecision.text));
+  check("the team note shows under Team notes (1)", /Team notes \(1\)/.test(afterDecision.text) && /check system design in round 2/.test(afterDecision.text));
   const csv = await admin.evaluate(async () => { const r = await fetch("/admin/ai-interviews/export"); return { s: r.status, t: await r.text() }; });
   check("CSV export includes the candidate", csv.s === 200 && csv.t.includes("Rahul Demo Sharma"));
 
   // --- 6. an HR team member -------------------------------------------------------------------------------
   section("6. HR team member (HR access only)");
   await logout(admin);
-  await login(admin, hrUser);
+  // HR-only accounts sign in to the HR panel (/hr → /admin/login?panel=hr), as on GrowthValley;
+  // the admin sign-in sends them there.
+  await admin.goto(`${BASE}/hr`, { waitUntil: "networkidle2", timeout: 60_000 });
+  check("/hr opens the HR panel sign-in", /panel=hr/.test(admin.url()), admin.url());
+  await admin.type("#email", hrUser.email);
+  await admin.type("#password", hrUser.password);
+  await Promise.all([admin.waitForNavigation({ waitUntil: "networkidle2", timeout: 60_000 }).catch(() => {}), admin.click("button[type=submit]")]);
   const hrHome = await visit(admin, "/admin", "hr-member-dashboard");
   check("HR member can sign in", hrHome.status === 200 && !/\/admin\/login/.test(hrHome.url), hrHome.url);
   for (const path of ["/admin/careers", "/admin/applications", "/admin/ai-interviews", "/admin/ai-interviews/schedule", `/admin/ai-interviews/${id}`, "/admin/ai-interviews/notifications"]) {

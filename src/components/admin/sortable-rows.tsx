@@ -110,14 +110,21 @@ export function SortableRows<T extends { slug: string }>({
     // Removing the dragged row shifts every later index down by one.
     const to = at > from ? at - 1 : at;
     reset();
-    if (from < 0 || to === from) return;
+    move(from, to);
+  };
 
+  /** Moves one row and saves the order (drag and drop, or the arrow keys on its handle). */
+  const move = (from: number, to: number, focus = false) => {
+    if (from < 0 || to < 0 || to >= items.length || to === from) return;
     const previous = items;
     const next = [...items];
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
     setItems(next);
     setError(undefined);
+    // Keyboard: keep the focus on the moved row's handle.
+    const refocus = () => focus && requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-reorder="${CSS.escape(moved.slug)}"]`)?.focus());
+    refocus();
     start(async () => {
       const r = await onReorder(fullOrder(next.map((s) => s.slug)));
       if (!r.ok) {
@@ -125,6 +132,8 @@ export function SortableRows<T extends { slug: string }>({
         setError(r.message);
       }
       toast.result(r, "Order saved.");
+      // The list re-renders after saving: put the focus back for the next arrow key.
+      setTimeout(refocus, 300);
     });
   };
 
@@ -192,13 +201,24 @@ export function SortableRows<T extends { slug: string }>({
               <span className="pointer-events-none absolute inset-x-0 -bottom-px h-0.5 bg-uk-blue" aria-hidden />
             )}
             {!locked && (
-              <span
-                role="presentation"
-                title="Drag to reorder"
-                className="flex h-8 w-6 shrink-0 cursor-grab items-center justify-center rounded text-uk-muted hover:text-uk-heading active:cursor-grabbing"
+              // GrowthValley's handle: drag it, or focus it and press the up and down arrow keys.
+              <button
+                type="button"
+                data-reorder={item.slug}
+                aria-label="Reorder: drag, or press the up and down arrow keys"
+                title="Reorder: drag, or press the up and down arrow keys"
+                aria-busy={pending || undefined}
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                  e.preventDefault();
+                  // One move at a time: the next waits until the order is saved (the button stays focused).
+                  if (pending) return;
+                  move(i, e.key === "ArrowUp" ? i - 1 : i + 1, true);
+                }}
+                className="flex h-8 w-6 shrink-0 cursor-grab items-center justify-center rounded text-uk-muted outline-none hover:text-uk-heading focus-visible:ring-2 focus-visible:ring-uk-blue active:cursor-grabbing"
               >
                 <GripVertical className="h-4 w-4" />
-              </span>
+              </button>
             )}
             {renderRow(item, i)}
           </li>

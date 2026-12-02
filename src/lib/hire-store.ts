@@ -55,10 +55,10 @@ const cachedHasAny = unstable_cache(
 export async function getHireRoles(): Promise<HireRole[]> {
   if (!hasDatabaseUrl()) return builtInRoles;
   try {
-    if (!(await cachedHasAny())) return builtInRoles;
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
     // Drafts are never shown, even when every item is a draft.
-    const published = await cachedPublished();
-    return published;
+    return hasAny ? published : builtInRoles;
   } catch {
     return builtInRoles;
   }

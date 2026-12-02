@@ -16,8 +16,11 @@ const REFRESH_MS = 60 * 1000;
 const when = (ms: number) =>
   new Date(ms).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
-/** "Chat" button in the Email logs table: opens the conversation with this applicant. */
-export function ChatButton({ email, name }: { email: string; name: string }) {
+/**
+ * "Chat" button in the Email logs table: opens the conversation with this applicant. `label`
+ * ("Conversation" on the application page, as GrowthValley) shows a larger labelled button.
+ */
+export function ChatButton({ email, name, label }: { email: string; name: string; label?: string }) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -31,10 +34,14 @@ export function ChatButton({ email, name }: { email: string; name: string }) {
         router.push(`${pathname}?${p.toString()}`, { scroll: false });
       }}
       title={`Chat with ${name || email}`}
-      aria-label={`Chat with ${name || email}`}
-      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-uk-line px-2.5 text-xs font-medium text-uk-body transition-colors hover:border-uk-blue/50 hover:bg-uk-surface-blue hover:text-uk-blue"
+      aria-label={label ? undefined : `Chat with ${name || email}`}
+      className={
+        label
+          ? "inline-flex h-9 items-center gap-2 rounded-lg border border-uk-line px-3 text-sm font-medium text-uk-body transition-colors hover:border-uk-blue/50 hover:bg-uk-surface-blue hover:text-uk-blue"
+          : "inline-flex h-8 items-center gap-1.5 rounded-lg border border-uk-line px-2.5 text-xs font-medium text-uk-body transition-colors hover:border-uk-blue/50 hover:bg-uk-surface-blue hover:text-uk-blue"
+      }
     >
-      <MessagesSquare className="h-3.5 w-3.5" /> Chat
+      <MessagesSquare className={label ? "h-4 w-4" : "h-3.5 w-3.5"} /> {label ?? "Chat"}
     </button>
   );
 }
@@ -57,6 +64,8 @@ export function ChatPanel() {
   const [draft, setDraft] = useState("");
   const [sending, startSend] = useTransition();
   const list = useRef<HTMLDivElement>(null);
+  // The address whose conversation is on screen: a failed refresh keeps it (and the reply box usable).
+  const loadedFor = useRef("");
 
   const close = useCallback(() => {
     const p = new URLSearchParams(params.toString());
@@ -71,13 +80,15 @@ export function ChatPanel() {
       const r = await loadChatAction(address);
       if ("error" in r) {
         setError(r.error);
-        setChat(null);
+        if (loadedFor.current !== address) setChat(null);
       } else {
         setError("");
         setChat(r);
+        loadedFor.current = address;
       }
     } catch {
       setError("Could not load the conversation. Try again.");
+      if (loadedFor.current !== address) setChat(null);
     } finally {
       setLoading(false);
     }
@@ -87,6 +98,7 @@ export function ChatPanel() {
   useEffect(() => {
     if (!email) return;
     const first = setTimeout(() => {
+      loadedFor.current = "";
       setChat(null);
       setDraft("");
       void load(email);
@@ -104,19 +116,29 @@ export function ChatPanel() {
     if (list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [count]);
 
-  // Escape closes.
+  // Escape closes; the page behind does not scroll while the chat is open.
   useEffect(() => {
     if (!email) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [email, close]);
+  useEffect(() => {
+    if (!email) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [email]);
 
   if (!email) return null;
 
+  // Only applicants can be emailed from the HR mailbox (as GrowthValley): no application, no sending.
+  const canSend = !!chat?.canSend && chat.hasApplication;
   const send = () => {
     const text = draft.trim();
-    if (!text || sending) return;
+    if (!text || sending || !canSend) return;
     startSend(async () => {
       const r = await sendChatAction(email, text);
       if (r.ok) {
@@ -184,7 +206,7 @@ export function ChatPanel() {
           ) : null}
           {chat && !chat.mailbox && (
             <p className="rounded-lg bg-uk-surface-2 px-3 py-2 text-xs text-uk-muted">
-              The applicant's emails to HR appear here once the HR email (SMTP) is set up in Site settings.
+              The applicant's emails to HR appear here once the company email (SMTP) is set up in Settings → Connected services.
             </p>
           )}
           {!chat && !error && (
@@ -243,7 +265,7 @@ export function ChatPanel() {
             }}
             rows={3}
             maxLength={5000}
-            disabled={!chat?.canSend || sending}
+            disabled={!canSend || sending}
             placeholder={chat && !chat.canSend ? "Email is not set up, so messages can't be sent." : `Write to ${chat?.name || email}…`}
             className="w-full resize-none rounded-xl border border-input bg-uk-card px-3 py-2 text-sm text-uk-heading outline-none placeholder:text-uk-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60"
           />
@@ -251,7 +273,7 @@ export function ChatPanel() {
             <p className="text-[11px] text-uk-muted">Sent as an email from Ukvalley HR Team. Ctrl + Enter to send.</p>
             <button
               type="submit"
-              disabled={!draft.trim() || !chat?.canSend || sending}
+              disabled={!draft.trim() || !canSend || sending}
               className="inline-flex h-9 items-center gap-2 rounded-lg bg-uk-blue px-4 text-sm font-semibold text-uk-white transition-colors hover:bg-uk-blue-bright disabled:opacity-60"
             >
               {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}

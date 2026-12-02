@@ -12,7 +12,7 @@ const clickButton = (label) =>
 const waitForText = (t, ms = 60000) => page.waitForFunction((x) => document.body.innerText.includes(x), { timeout: ms }, t);
 
 // The top-bar search now covers sections, applicants, leads and content as well as page text.
-const box = 'input[aria-label="Search sections, applicants, leads, content and page text"]';
+const box = 'input[aria-label^="Search sections"]';
 const panel = "#admin-search-results";
 async function search(term) {
   // clear the box with Ctrl+A (a triple-click doesn't always select it: the box widens on focus)

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { unstable_cache } from "next/cache";
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
-import { careers as builtInCareers, type Career } from "@/lib/site-data";
-import type { CareerInput, CareerRecord } from "@/lib/careers-validation";
+import { careers as builtInCareers } from "@/lib/site-data";
+import { shortFromAbout, type CareerInput, type CareerRecord, type PublicCareer } from "@/lib/careers-validation";
+import { cleanJob, cleanJobText } from "@/lib/job-text";
 import { DEFAULT_HIRING_PROCESS, inferJobMode, isIsoDate, isJobMode, toJobType } from "@/lib/careers-shared";
 
 export const CAREERS_TAG = "careers";
@@ -31,8 +32,12 @@ function toRecord({ _id, updatedAt, ...rest }: CareerDoc): CareerRecord {
   const doc = rest as Partial<CareerDoc>;
   const dateFallback = updatedAt instanceof Date ? updatedAt.toISOString().slice(0, 10) : "2026-01-01";
   const max = doc.experienceMax;
+  // Old roles show clean too (job-text.ts); roles saved before the intros get the short intro
+  // from the first line of "About the role", as the listing showed it before.
+  const clean = cleanJob(rest as unknown as Record<string, unknown>) as unknown as typeof rest;
   return {
-    ...rest,
+    ...clean,
+    short: typeof doc.short === "string" && doc.short.trim() ? clean.short : shortFromAbout(clean.summary ?? ""),
     slug: _id,
     type: toJobType(doc.type),
     mode: isJobMode(doc.mode) ? doc.mode : inferJobMode(rest.location ?? ""),
@@ -40,12 +45,17 @@ function toRecord({ _id, updatedAt, ...rest }: CareerDoc): CareerRecord {
     experienceMax: typeof max === "number" ? max : undefined,
     postedAt: typeof doc.postedAt === "string" && isIsoDate(doc.postedAt) ? doc.postedAt : dateFallback,
     hiringProcess: Array.isArray(doc.hiringProcess) && doc.hiringProcess.length ? doc.hiringProcess : DEFAULT_HIRING_PROCESS,
+    // Older or imported openings may lack a list: every page reads these as arrays.
+    responsibilities: Array.isArray(clean.responsibilities) ? clean.responsibilities : [],
+    requirements: Array.isArray(clean.requirements) ? clean.requirements : [],
+    perks: Array.isArray(clean.perks) ? clean.perks : [],
   };
 }
 
 /** Strips the admin-only fields, leaving what the public pages use. */
-function toPublic({ published, order, experienceMax, ...career }: CareerRecord): Career {
+function toPublic({ published, closed, order, experienceMax, ...career }: CareerRecord): PublicCareer {
   void published;
+  void closed;
   void order;
   // Leave "no maximum" out entirely rather than as undefined, so the role
   // survives the cache's JSON round trip unchanged.
@@ -59,14 +69,14 @@ export const builtInRecords: CareerRecord[] = builtInCareers.map((c, order) => (
   order,
 }));
 
-async function readPublished(): Promise<Career[]> {
+async function readPublished(): Promise<PublicCareer[]> {
   const docs = await col().find({ published: true }).sort({ order: 1 }).toArray();
   return docs.map((d) => toPublic(toRecord(d)));
 }
 
 // Throws on DB errors so a failure is never cached; callers fall back.
 // v2: roles gained mode, experience, published date and hiring process.
-const cachedPublished = unstable_cache(readPublished, ["careers-published-v2"], {
+const cachedPublished = unstable_cache(readPublished, ["careers-published-v3"], {
   tags: [CAREERS_TAG],
   revalidate: 60,
 });
@@ -93,18 +103,20 @@ const cachedHasAny = unstable_cache(
  * database can't be read. Once the admin manages roles, unpublishing all of
  * them correctly shows "no open roles" rather than the defaults.
  */
-export async function getCareers(): Promise<Career[]> {
+export async function getCareers(): Promise<PublicCareer[]> {
   if (!hasDatabaseUrl()) return builtInCareers;
   try {
-    if (!(await cachedHasAny())) return builtInCareers;
-    return await cachedPublished();
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
+    // Drafts are never shown, even when every item is a draft.
+    return hasAny ? published : builtInCareers;
   } catch {
     return builtInCareers;
   }
 }
 
 export type OpenCareerCheck =
-  | { status: "open"; career: Career }
+  | { status: "open"; career: PublicCareer }
   | { status: "closed"; slug?: string }
   | { status: "unavailable" };
 
@@ -131,7 +143,7 @@ export async function findOpenCareer(position: string): Promise<OpenCareerCheck>
       return c ? { status: "open", career: c } : { status: "closed" };
     }
     const docs = await col().find({}, { projection: { role: 1, published: 1 } }).toArray();
-    const match = docs.filter((d) => norm(String(d.role ?? "")) === wanted);
+    const match = docs.filter((d) => norm(String(d.role ?? "")) === wanted || norm(cleanJobText(d.role)) === wanted);
     const open = match.find((d) => d.published);
     if (!open) return { status: "closed", slug: match[0]?._id };
     const full = await col().findOne({ _id: open._id, published: true });
@@ -180,10 +192,10 @@ export async function listCareersForAdmin(): Promise<{ items: CareerRecord[]; db
  * and past (unpublished), in the Careers order. Until roles are managed in
  * the database, or when it can't be read, the open roles the site shows.
  */
-export async function listCareerRolesForAdmin(): Promise<{ role: string; published: boolean }[]> {
+export async function listCareerRolesForAdmin(): Promise<{ role: string; published: boolean; closed?: boolean }[]> {
   const { items, dbError } = await listCareersForAdmin();
   if (dbError || items.length === 0) return (await getCareers()).map((c) => ({ role: c.role, published: true }));
-  return items.map((c) => ({ role: c.role, published: c.published }));
+  return items.map((c) => ({ role: c.role, published: c.published, ...(c.closed && !c.published ? { closed: true } : {}) }));
 }
 
 export async function getCareerForAdmin(slug: string): Promise<CareerRecord | null> {
@@ -215,6 +227,9 @@ export async function createCareer(value: CareerInput, { autoSuffix = false } = 
   const order = (last[0]?.order ?? -1) + 1;
   for (let i = 1; i <= (autoSuffix ? 20 : 1); i++) {
     const slug = i === 1 ? base : `${base}-${i}`;
+    // A role in Recycle openings keeps its web address (as GrowthValley), so a restore
+    // brings back the same link instead of a -2 one.
+    if (await recycle().countDocuments({ "role._id": slug }, { limit: 1 })) continue;
     try {
       await col().insertOne({ _id: slug, ...rest, order, updatedAt: new Date() });
       return true;
@@ -235,12 +250,24 @@ export async function updateCareer(value: CareerInput): Promise<boolean> {
   else set.experienceMax = experienceMax;
   if (qualifications?.length) set.qualifications = qualifications;
   else unset.qualifications = "";
+  // The GrowthValley extras are optional too: left empty, they are removed.
+  for (const k of ["department", "salary", "salaryMin", "salaryMax", "salaryPeriod", "skills", "learn", "short", "intro", "closed"] as const) {
+    if (set[k] === undefined || (Array.isArray(set[k]) && !(set[k] as unknown[]).length)) {
+      delete set[k];
+      unset[k] = "";
+    }
+  }
   const res = await col().updateOne({ _id: slug }, Object.keys(unset).length ? { $set: set, $unset: unset } : { $set: set });
   return res.matchedCount > 0;
 }
 
-export async function setCareerPublished(slug: string, published: boolean) {
-  await col().updateOne({ _id: slug }, { $set: { published, updatedAt: new Date() } });
+/**
+ * Publishes a role, or moves it to drafts (GrowthValley's eye button). Either way a
+ * closed role stops being closed. Returns false when the role no longer exists (deleted in another tab).
+ */
+export async function setCareerPublished(slug: string, published: boolean): Promise<boolean> {
+  const res = await col().updateOne({ _id: slug }, { $set: { published, updatedAt: new Date() }, $unset: { closed: "" } });
+  return res.matchedCount > 0;
 }
 
 // Deleted roles go to "Recycle openings" (their own collection) instead of
@@ -259,6 +286,7 @@ export type RecycledCareer = {
   type: string;
   mode: string;
   published: boolean;
+  closed?: boolean;
   deletedAt: Date;
   deletedBy: string;
 };
@@ -283,7 +311,7 @@ export async function listRecycledCareers(): Promise<{ items: RecycledCareer[]; 
         const c = toRecord(d.role);
         return {
           id: d._id, slug: c.slug, role: c.role, location: c.location, type: c.type, mode: c.mode,
-          published: c.published, deletedAt: d.deletedAt, deletedBy: d.deletedBy,
+          published: c.published, ...(c.closed && !c.published ? { closed: true } : {}), deletedAt: d.deletedAt, deletedBy: d.deletedBy,
         };
       }),
     };
@@ -316,9 +344,10 @@ export async function restoreCareer(id: string): Promise<string | null> {
   throw new Error("Its web address is taken. Rename the role using it and try again.");
 }
 
-/** Erases a deleted role for good. */
-export async function purgeRecycledCareer(id: string) {
-  await recycle().deleteOne({ _id: id });
+/** Erases a deleted role for good. False when it was not there (two "Delete forever" clicks at once). */
+export async function purgeRecycledCareer(id: string): Promise<boolean> {
+  const { deletedCount } = await recycle().deleteOne({ _id: id });
+  return deletedCount > 0;
 }
 
 /**

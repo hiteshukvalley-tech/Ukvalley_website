@@ -365,6 +365,7 @@ export function ContactForm({
         />
         <span
           id={id("message-count")}
+          data-scan-skip=""
           className={`self-end text-xs tabular-nums ${
             messageLength >= MESSAGE_MAX ? "font-semibold text-destructive" : "text-uk-muted"
           }`}

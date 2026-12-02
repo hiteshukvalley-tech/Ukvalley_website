@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { authSecret } from "@/lib/admin-auth";
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
 import { KEY_DEFS, keyDef, mask, type KeyStatus } from "./integration-keys-shared";
+import { SET_GROUPS, SET_KEY_NAMES, groupStateOf, type StoredGroup, type SetGroup } from "./integration-keys-sets-shared";
 
 // API keys entered in Site settings → API keys. Server-only.
 //
@@ -21,23 +22,52 @@ const DOC_ID = "keys";
 const HISTORY_MAX = 200;
 
 type StoredValue = { enc: string; last4: string; updatedAt: Date; updatedBy: string };
-type HistoryEntry = { name: string; action: "set" | "removed"; by: string; at: Date };
-type KeysDoc = { _id: string; values: Record<string, StoredValue>; history?: HistoryEntry[]; updatedAt: Date };
+type HistoryEntry = { name: string; action: "set" | "removed" | "activated"; by: string; at: Date };
+export type { StoredGroup, StoredSet } from "./integration-keys-sets-shared";
+/** One saved Claude API key (Settings → AI assistant). The one in `claudeActive` is in use. */
+export type StoredClaudeKey = {
+  id: string;
+  label: string;
+  enc: string;
+  last4: string;
+  createdAt: Date;
+  createdBy: string;
+  updatedAt: Date;
+  lastTest?: { ok: boolean; at: Date; message?: string };
+};
+export type KeysDoc = {
+  _id: string;
+  values: Record<string, StoredValue>;
+  history?: HistoryEntry[];
+  updatedAt: Date;
+  /** Several saved Claude keys (ai-keys.ts); the active one is what ANTHROPIC_API_KEY returns. */
+  claudeKeys?: StoredClaudeKey[];
+  claudeActive?: string;
+  /** Try the other saved keys when the one in use is refused (default on). */
+  claudeAutoFallback?: boolean;
+  /** Several named sets per service (integration-keys-sets.ts); the active one is what integrationKey() returns. */
+  sets?: Partial<Record<SetGroup, StoredGroup>>;
+};
+
+export { groupStateOf };
 
 const col = () => getDb().collection<KeysDoc>(COLLECTION);
+/** The keys document's collection (ai-keys.ts writes the saved Claude keys there). */
+export const integrationKeysCollection = col;
+export const INTEGRATION_KEYS_DOC_ID = DOC_ID;
 
 // --- encryption ------------------------------------------------------------------------------------
 
 const cryptoKey = () => createHash("sha256").update(`app-integration-keys|${authSecret()}`).digest();
 
-function encrypt(plain: string): string {
+export function encrypt(plain: string): string {
   const iv = randomBytes(12);
   const c = createCipheriv("aes-256-gcm", cryptoKey(), iv);
   const data = Buffer.concat([c.update(plain, "utf8"), c.final()]);
   return [iv, c.getAuthTag(), data].map((b) => b.toString("base64")).join(".");
 }
 
-function decrypt(stored: string): string | null {
+export function decrypt(stored: string): string | null {
   try {
     const [iv, tag, data] = stored.split(".").map((p) => Buffer.from(p, "base64"));
     const d = createDecipheriv("aes-256-gcm", cryptoKey(), iv);
@@ -54,6 +84,13 @@ type Cache = {
   at: number;
   values: Map<string, string>;
   meta: Map<string, { updatedAt: Date; updatedBy: string; last4: string; unreadable: boolean; plain: string }>;
+  /** Saved Claude keys that can be read, the one in use first, then the newest (automatic fallback). */
+  claude: string[];
+  claudeAutoFallback: boolean;
+  /** each service's set in use, opened (only its own values, no .env fallback): the company email reads it whole */
+  active: Map<SetGroup, { id: string; label: string; values: Record<string, string>; unreadable: string[]; updatedAt: Date }>;
+  /** when each service's sets last changed */
+  changedAt: Map<SetGroup, Date>;
 };
 const g = globalThis as unknown as { _integrationKeys?: Cache; _integrationKeysLoading?: Promise<void> | null; _integrationKeysTimer?: NodeJS.Timeout };
 
@@ -68,12 +105,51 @@ export function refreshIntegrationKeys(): Promise<void> {
       const values = new Map<string, string>();
       const meta: Cache["meta"] = new Map();
       for (const [name, v] of Object.entries(doc?.values ?? {})) {
-        if (!keyDef(name)) continue;
+        // Keys kept in sets come from the set in use (below), never from a single saved value.
+        if (!keyDef(name) || SET_KEY_NAMES.includes(name)) continue;
         const plain = decrypt(v.enc);
         if (plain !== null) values.set(name, plain);
         meta.set(name, { updatedAt: v.updatedAt, updatedBy: v.updatedBy, last4: v.last4, unreadable: plain === null, plain: plain ?? "" });
       }
-      g._integrationKeys = { at: Date.now(), values, meta };
+      // Connected services: the set in use of each service (empty fields fall back to .env, then the default).
+      const activeSets: Cache["active"] = new Map();
+      const changedAt: Cache["changedAt"] = new Map();
+      for (const d of SET_GROUPS) {
+        const state = groupStateOf(doc, d.group);
+        const changed = state.changedAt ?? state.sets.reduce<Date | null>((m, x) => (!m || new Date(x.updatedAt) > m ? new Date(x.updatedAt) : m), null);
+        if (changed) changedAt.set(d.group, new Date(changed));
+        const set = state.sets.find((x) => x.id === state.active);
+        if (!set) continue;
+        const opened = { id: set.id, label: set.label, values: {} as Record<string, string>, unreadable: [] as string[], updatedAt: new Date(set.updatedAt) };
+        activeSets.set(d.group, opened);
+        for (const name of d.fields) {
+          const v = set.values[name];
+          if (!v) continue;
+          const plain = decrypt(v.enc);
+          if (plain === null) opened.unreadable.push(name);
+          else opened.values[name] = plain;
+          if (plain) values.set(name, plain);
+          meta.set(name, { updatedAt: new Date(set.updatedAt), updatedBy: set.updatedBy, last4: v.last4, unreadable: plain === null, plain: plain ?? "" });
+        }
+      }
+      // Several saved Claude keys: the one marked "In use" wins over the single saved value.
+      const claude: string[] = [];
+      const keys = [...(doc?.claudeKeys ?? [])].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
+      const active = keys.find((k) => k.id === doc?.claudeActive);
+      for (const k of active ? [active, ...keys.filter((x) => x !== active)] : keys) {
+        const plain = decrypt(k.enc);
+        if (plain) claude.push(plain);
+      }
+      if (active) {
+        const plain = decrypt(active.enc);
+        if (plain !== null) values.set("ANTHROPIC_API_KEY", plain);
+        else values.delete("ANTHROPIC_API_KEY");
+        meta.set("ANTHROPIC_API_KEY", { updatedAt: active.updatedAt, updatedBy: active.createdBy, last4: active.last4, unreadable: plain === null, plain: plain ?? "" });
+      } else {
+        const legacy = values.get("ANTHROPIC_API_KEY");
+        if (legacy) claude.unshift(legacy);
+      }
+      g._integrationKeys = { at: Date.now(), values, meta, claude: [...new Set(claude)], claudeAutoFallback: doc?.claudeAutoFallback !== false, active: activeSets, changedAt };
     } catch (e) {
       console.error("[integration-keys] could not load the saved API keys:", e instanceof Error ? e.message : e);
     } finally {
@@ -115,6 +191,30 @@ export function integrationKey(name: string): string {
   return envValue(name) || keyDef(name)?.defaultValue || "";
 }
 
+/**
+ * A service's set in use, opened: only its own values (empty ones are not filled from .env, so a
+ * saved password is never mixed with another server's settings). Null when no set is in use (or
+ * the keys were not read yet).
+ */
+export function activeSetValues(group: SetGroup): { id: string; label: string; values: Record<string, string>; unreadable: string[]; updatedAt: Date } | null {
+  return g._integrationKeys?.active?.get(group) ?? null;
+}
+
+/** When a service's saved sets last changed (null: never). */
+export const setGroupChangedAt = (group: SetGroup): Date | null => g._integrationKeys?.changedAt?.get(group) ?? null;
+
+/**
+ * The Claude API keys to try, in order: the one in use, then (with automatic
+ * fallback on) every other saved key, then the one in .env. For a caller that
+ * retries a refused request (no credit, rate limit, invalid key) with the next.
+ */
+export function claudeKeyCandidates(): string[] {
+  const c = g._integrationKeys;
+  const inUse = integrationKey("ANTHROPIC_API_KEY");
+  const list = [inUse, ...(c && c.claudeAutoFallback ? c.claude : []), ...(c?.claudeAutoFallback !== false ? [envValue("ANTHROPIC_API_KEY")] : [])];
+  return [...new Set(list.filter(Boolean))];
+}
+
 /** A fingerprint of some keys, for rebuilding a client when any of them changes. */
 export const keysFingerprint = (...names: string[]) =>
   createHash("sha256").update(names.map((n) => `${n}=${integrationKey(n)}`).join("\n")).digest("hex").slice(0, 16);
@@ -141,6 +241,9 @@ export async function keyStatuses(opts: { recordingsExist: boolean }): Promise<K
   });
 }
 
+/** The .env value of a key (trimmed; "" when not set). */
+export const envKeyValue = envValue;
+
 /** Who changed which key and when (never the values). */
 export async function keyHistory(limit = 30): Promise<HistoryEntry[]> {
   if (!hasDatabaseUrl()) return [];
@@ -160,12 +263,13 @@ export async function saveIntegrationKeys(change: { set: Record<string, string>;
   const $unset: Record<string, ""> = {};
   const history: HistoryEntry[] = [];
   for (const [name, value] of Object.entries(change.set)) {
-    if (!keyDef(name)) continue;
+    // Keys kept in sets are saved through integration-keys-sets.ts.
+    if (!keyDef(name) || SET_KEY_NAMES.includes(name)) continue;
     $set[`values.${name}`] = { enc: encrypt(value), last4: value.slice(-4), updatedAt: now, updatedBy: by } satisfies StoredValue;
     history.push({ name, action: "set", by, at: now });
   }
   for (const name of change.remove) {
-    if (!keyDef(name) || name in change.set) continue;
+    if (!keyDef(name) || SET_KEY_NAMES.includes(name) || name in change.set) continue;
     $unset[`values.${name}`] = "";
     history.push({ name, action: "removed", by, at: now });
   }

@@ -1,12 +1,13 @@
 "use server";
 
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { clientIp } from "@/lib/client-ip";
 import { hasDatabaseUrl } from "@/lib/db/client";
 import { canSendResetCodes, completeReset, requestResetCode, verifyResetCode } from "@/lib/password-reset";
 import { EMAIL_MAX, PASSWORD_MAX, passwordError } from "@/lib/users-validation";
+import { RESET_EMAIL_COOKIE, loginPath, readPanel, type Panel } from "@/lib/panel-access";
 
 export type ForgotStep = "email" | "code" | "password";
 
@@ -66,11 +67,13 @@ const TOO_MANY = "Too many attempts from this network. Try again in 15 minutes."
  * the same speed: whether it has an account, was sent a code a moment ago, hit
  * the hourly limit or the send failed is only written to the server log.
  */
-function sendCode(email: string, nonce: number): ForgotState {
+function sendCode(email: string, nonce: number, panel: Panel): ForgotState {
   after(async () => {
     try {
       const outcome = await requestResetCode(email);
-      if (outcome !== "sent") console.warn(`[forgot password] No code sent to ${email}: ${outcome}`);
+      // Masked: the log says why, without keeping a record of which addresses were tried.
+      const masked = email.replace(/^(.{0,2})[^@]*(@.*)?$/, (_m, head: string, domain = "") => `${head}***${domain}`);
+      if (outcome !== "sent") console.warn(`[forgot password] No code sent to ${masked}: ${outcome}`);
     } catch (e) {
       // e.g. Gmail "Invalid login: Application-specific password required".
       console.error("[forgot password] Could not send the code email:", e instanceof Error ? e.message : e);
@@ -79,7 +82,7 @@ function sendCode(email: string, nonce: number): ForgotState {
   return {
     step: "code",
     email,
-    notice: `If ${email} has an admin account, a 6-digit code is on its way. It expires in 10 minutes. No email after a few minutes? Resend the code, or wait an hour if you asked for several.`,
+    notice: `If ${email} has ${panel === "hr" ? "an HR" : "an admin"} account, a 6-digit code is on its way. It expires in 10 minutes. No email after a few minutes? Resend the code, or wait a day if you asked for several.`,
     nonce,
   };
 }
@@ -88,6 +91,8 @@ export async function forgotPasswordAction(_prev: ForgotState, formData: FormDat
   const nonce = Date.now();
   const step = String(formData.get("step") ?? "email") as ForgotStep;
   const email = String(formData.get("email") ?? "").trim().toLowerCase().slice(0, EMAIL_MAX);
+  // Opened from the HR sign-in (/hr): HR wording, and back to the HR sign-in at the end.
+  const panel = readPanel(formData.get("panel"));
 
   if (formData.get("intent") === "restart") return { step: "email", email, nonce };
 
@@ -98,7 +103,7 @@ export async function forgotPasswordAction(_prev: ForgotState, formData: FormDat
     return {
       step: "email",
       email,
-      error: "Password reset by email isn't set up yet. Ask an admin to add the HR email settings in Admin → Site settings.",
+      error: "Password reset by email isn't set up yet. Ask an admin to add the company email in Settings → Connected services → Company email (SMTP).",
       nonce,
     };
   }
@@ -112,7 +117,7 @@ export async function forgotPasswordAction(_prev: ForgotState, formData: FormDat
     const key = `send:${ip}`;
     if (hitCount(key) >= MAX_PER_IP) return { step: "email", email, error: TOO_MANY, nonce };
     recordHit(key);
-    return sendCode(email, nonce);
+    return sendCode(email, nonce, panel);
   }
 
   if (step === "code") {
@@ -130,7 +135,12 @@ export async function forgotPasswordAction(_prev: ForgotState, formData: FormDat
         return {
           step: "code",
           email,
-          errors: { code: "That code isn't right or has expired. Check the email and try again, or send a new code." },
+          errors: {
+            code:
+              result.reason === "tries"
+                ? "Too many wrong codes. Request a new code."
+                : "This code is wrong or has expired. Check the latest email, or request a new code.",
+          },
           nonce,
         };
       }
@@ -160,5 +170,9 @@ export async function forgotPasswordAction(_prev: ForgotState, formData: FormDat
   if (!done) {
     return { step: "email", email, error: "This reset session has expired. Please start again.", nonce };
   }
-  redirect("/admin/login?reset=1");
+  // The sign-in page fills in the email (GrowthValley passes it along the same way).
+  (await cookies()).set(RESET_EMAIL_COOKIE, email, {
+    httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/admin/login", maxAge: 5 * 60,
+  });
+  redirect(`${loginPath(panel)}${panel === "hr" ? "&" : "?"}reset=1`);
 }

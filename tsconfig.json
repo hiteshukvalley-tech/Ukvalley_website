@@ -36,7 +36,11 @@
     "**/*.mts",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
-    "next.config.mjs"
+    "next.config.mjs",
+    ".next-hrqa/types/**/*.ts",
+    ".next-hrqa/dev/types/**/*.ts",
+    ".next-devqa/types/**/*.ts",
+    ".next-devqa/dev/types/**/*.ts",
   ],
   "exclude": [
     "node_modules",

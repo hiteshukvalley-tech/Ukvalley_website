@@ -58,10 +58,10 @@ const cachedHasAny = unstable_cache(
 export async function getProducts(): Promise<Product[]> {
   if (!hasDatabaseUrl()) return builtInProducts;
   try {
-    if (!(await cachedHasAny())) return builtInProducts;
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
     // Drafts are never shown, even when every item is a draft.
-    const published = await cachedPublished();
-    return published;
+    return hasAny ? published : builtInProducts;
   } catch {
     return builtInProducts;
   }

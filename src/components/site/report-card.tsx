@@ -75,8 +75,10 @@ function BarChart({ chart, id }: { chart: Report["chart"]; id: string }) {
                 y={y + barH / 2 + 4}
                 className="fill-uk-heading text-[12px] font-semibold"
                 style={{ fontVariantNumeric: "tabular-nums" }}
+                // the bar's data value (the bar is drawn from it): not a text to edit
+                data-scan-skip=""
               >
-                {ukText(r.value)}
+                {r.value}
               </text>
             </g>
           );
@@ -96,7 +98,7 @@ function BarChart({ chart, id }: { chart: Report["chart"]; id: string }) {
             {rows.map((r) => (
               <tr key={r.label}>
                 <td className="border-b border-uk-line py-1.5 pr-3 text-uk-body">{ukText(r.label)}</td>
-                <td className="border-b border-uk-line py-1.5 text-right tabular-nums text-uk-body">{ukText(r.value)}</td>
+                <td className="border-b border-uk-line py-1.5 text-right tabular-nums text-uk-body" data-scan-skip="">{r.value}</td>
               </tr>
             ))}
           </tbody>

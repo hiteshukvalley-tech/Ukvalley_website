@@ -57,5 +57,7 @@ export function StatCounter({
   }, [value, duration]);
 
   const parsed = parseStat(value);
-  return <span ref={ref} className={className}>{parsed ? `0${parsed.suffix}` : value}</span>;
+  // The page is served with the counter's start value ("0+"): not a text to
+  // edit in Pages & text (data-scan-skip), the figure itself comes from `value`.
+  return <span ref={ref} className={className} data-scan-skip="">{parsed ? `0${parsed.suffix}` : value}</span>;
 }

@@ -269,7 +269,7 @@ export function HeaderClient({
         />
         <div
           className={cn(
-            "mx-auto flex max-w-7xl items-center justify-between gap-6 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] lg:px-8",
+            "mx-auto flex max-w-7xl items-center justify-between gap-3 xl:gap-6 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] lg:px-8",
             // min-height (not a fixed height): a logo enlarged in Admin → Header
             // makes the bar taller instead of spilling out of it
             scrolled ? "min-h-14 py-1 lg:min-h-16" : "min-h-16 py-1 lg:min-h-18"
@@ -282,12 +282,12 @@ export function HeaderClient({
 
           {/* Desktop nav — one dropdown open at a time; hovering another
               button closes the current one and opens only the new one.
-              From xl only: the row needs ~1257px, so between lg and xl
-              (iPad Pro portrait, iPads in landscape) the CTA ran off-screen;
-              those widths get the hamburger menu instead. */}
+              From lg (1024px): the full row needs ~1257px, so between lg
+              and xl it is compact (no menu icons, tighter padding) and still
+              fits (QA #64: 1150px got the hamburger menu). Below lg: hamburger. */}
           <nav
             ref={navRef}
-            className="hidden items-center gap-1 xl:flex"
+            className="hidden items-center gap-0 lg:flex xl:gap-1"
             aria-label="Primary"
             onPointerEnter={prime}
             onFocus={prime}
@@ -299,13 +299,13 @@ export function HeaderClient({
                   key={m.id}
                   href={m.href}
                   className={cn(
-                    "group relative flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-medium transition-colors",
+                    "group relative flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors xl:px-4",
                     isActive(m.href) ? "font-semibold text-uk-blue" : "text-uk-body hover:text-uk-heading"
                   )}
                 >
                   <span
                     className={cn(
-                      "flex h-5 w-5 flex-none items-center justify-center transition-colors",
+                      "hidden h-5 w-5 flex-none items-center justify-center transition-colors xl:flex",
                       isActive(m.href) ? "text-uk-blue" : "text-uk-muted group-hover:text-uk-blue"
                     )}
                     aria-hidden
@@ -345,7 +345,7 @@ export function HeaderClient({
             <Button
               size="sm"
               nativeButton={false}
-              className="hidden h-10 px-5 text-sm font-semibold btn-sheen bg-uk-blue text-white shadow-glow-blue-sm transition-all hover:bg-uk-blue-bright sm:inline-flex"
+              className="hidden h-10 px-4 text-sm font-semibold btn-sheen xl:px-5 bg-uk-blue text-white shadow-glow-blue-sm transition-all hover:bg-uk-blue-bright sm:inline-flex"
               render={<Link href={c.ctaHref} />}
             >
               <Tx>{c.ctaLabel}</Tx>
@@ -355,7 +355,7 @@ export function HeaderClient({
             {/* Mobile trigger */}
             <button
               type="button"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-uk-line text-uk-heading transition-colors hover:bg-uk-surface-2 xl:hidden"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-uk-line text-uk-heading transition-colors hover:bg-uk-surface-2 lg:hidden"
               aria-label="Open menu"
               aria-haspopup="dialog"
               aria-expanded={open}
@@ -444,7 +444,7 @@ function NavDropdown({
         aria-expanded={open}
         aria-controls={panelId}
         className={cn(
-          "group/btn relative flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm transition-colors",
+          "group/btn relative flex items-center gap-1 rounded-lg px-2.5 py-2 text-sm transition-colors xl:gap-1.5 xl:px-4",
           active || open
             ? "font-semibold text-uk-blue"
             : "font-medium text-uk-body hover:text-uk-heading"
@@ -452,7 +452,7 @@ function NavDropdown({
       >
         <span
           className={cn(
-            "flex h-5 w-5 flex-none items-center justify-center transition-colors",
+            "hidden h-5 w-5 flex-none items-center justify-center transition-colors xl:flex",
             active || open ? "text-uk-blue" : "text-uk-muted group-hover/btn:text-uk-blue"
           )}
           aria-hidden

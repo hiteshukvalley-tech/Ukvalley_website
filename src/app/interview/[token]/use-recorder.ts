@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { mixedRecordingStream } from "./voice-bus";
+import { reportLinkGone } from "./client-api";
 
 // Records the candidate's camera and microphone with MediaRecorder and uploads
 // a chunk every few seconds. Each chunk is kept in IndexedDB until the server
@@ -48,7 +50,19 @@ export function pickMime(): string | null {
   return options.find((m) => MediaRecorder.isTypeSupported(m)) ?? null;
 }
 
-export type RecorderStatus = { recording: boolean; pending: number; uploaded: number; failed: boolean; startedAt: number | null };
+export type RecorderStatus = {
+  recording: boolean;
+  pending: number;
+  uploaded: number;
+  failed: boolean;
+  startedAt: number | null;
+  /** pieces left from an earlier visit (a tab closed too early), uploaded when the page opens */
+  leftover: number;
+  /** the last time a piece was uploaded (ms), for the "still uploading" screen */
+  lastUploadAt: number | null;
+  /** why the recording isn't running (shown under the camera, as on GrowthValley), else "" */
+  error: string;
+};
 
 export function useRecorder(token: string) {
   const recorder = useRef<MediaRecorder | null>(null);
@@ -56,7 +70,8 @@ export function useRecorder(token: string) {
   const queue = useRef<Pending[]>([]);
   const busy = useRef(false);
   const started = useRef<number | null>(null);
-  const [status, setStatus] = useState<RecorderStatus>({ recording: false, pending: 0, uploaded: 0, failed: false, startedAt: null });
+  const mixRef = useRef<{ close: () => void } | null>(null);
+  const [status, setStatus] = useState<RecorderStatus>({ recording: false, pending: 0, uploaded: 0, failed: false, startedAt: null, leftover: 0, lastUploadAt: null, error: "" });
 
   const refresh = useCallback(() => setStatus((s) => ({ ...s, pending: queue.current.length })), []);
 
@@ -74,6 +89,8 @@ export function useRecorder(token: string) {
             headers: { "Content-Type": c.mime.split(";")[0] },
             body: c.blob,
           });
+          // The link was replaced by a newer one (HR resent it): the portal says so.
+          if (res.status === 404) reportLinkGone(404, String(((await res.clone().json().catch(() => ({}))) as { message?: string }).message ?? ""));
           // 4xx other than 429 won't succeed on retry (e.g. the interview ended long ago): drop the chunk.
           ok = res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429);
           if (!res.ok && ok) console.warn(`[interview] recording part ${c.segment}/${c.seq} was refused (${res.status}) and dropped`);
@@ -84,7 +101,7 @@ export function useRecorder(token: string) {
           queue.current.shift();
           await idb("readwrite", (s) => s.delete(c.key));
           delay = 1000;
-          setStatus((s) => ({ ...s, pending: queue.current.length, uploaded: s.uploaded + 1, failed: false }));
+          setStatus((s) => ({ ...s, pending: queue.current.length, uploaded: s.uploaded + 1, failed: false, lastUploadAt: Date.now() }));
         } else {
           setStatus((s) => ({ ...s, failed: true }));
           await new Promise((r) => setTimeout(r, delay));
@@ -103,6 +120,7 @@ export function useRecorder(token: string) {
       const mine = all.filter((c) => c.token === token).sort((a, b) => a.segment - b.segment || a.seq - b.seq);
       if (mine.length) {
         queue.current.push(...mine);
+        setStatus((s) => ({ ...s, leftover: mine.length }));
         refresh();
         void pump();
       }
@@ -112,20 +130,41 @@ export function useRecorder(token: string) {
   const start = useCallback(
     (stream: MediaStream, segment: number) => {
       const mime = pickMime();
-      if (!mime) return false;
+      if (!mime) {
+        setStatus((s) => (s.error ? s : { ...s, error: "This browser cannot record video." }));
+        return false;
+      }
       // A recorder still running (same segment) is kept; one that stopped by itself
       // (its camera tracks ended after a re-check, or an error) is replaced.
       if (recorder.current && recorder.current.state !== "inactive") return false;
       recorder.current = null;
-      const r = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 350_000, audioBitsPerSecond: 48_000 });
-      const ended = () => {
+      // The AI voice (server voice) is mixed into the recorded sound (voice-bus.ts).
+      mixRef.current?.close();
+      const mixed = mixedRecordingStream(stream);
+      mixRef.current = mixed;
+      let r: MediaRecorder;
+      try {
+        try {
+          r = new MediaRecorder(mixed.stream, { mimeType: mime, videoBitsPerSecond: 350_000, audioBitsPerSecond: 48_000 });
+        } catch {
+          mixed.close();
+          r = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 350_000, audioBitsPerSecond: 48_000 });
+        }
+      } catch (e) {
+        mixed.close();
+        const message = (e as Error)?.message || "The recording could not start.";
+        setStatus((s) => (s.error === message ? s : { ...s, error: message }));
+        return false;
+      }
+      const ended = (error = "") => {
         if (recorder.current !== r) return;
         recorder.current = null;
         started.current = null;
-        setStatus((s) => ({ ...s, recording: false }));
+        mixed.close();
+        setStatus((s) => ({ ...s, recording: false, ...(error ? { error } : {}) }));
       };
-      r.addEventListener("stop", ended);
-      r.addEventListener("error", ended);
+      r.addEventListener("stop", () => ended());
+      r.addEventListener("error", () => ended("Recording stopped unexpectedly."));
       seq.current = 0;
       r.ondataavailable = (e) => {
         if (!e.data || e.data.size === 0) return;
@@ -138,11 +177,27 @@ export function useRecorder(token: string) {
       r.start(TIMESLICE_MS);
       recorder.current = r;
       started.current = Date.now();
-      setStatus((s) => ({ ...s, recording: true, startedAt: started.current }));
+      setStatus((s) => ({ ...s, recording: true, startedAt: started.current, error: "" }));
       return true;
     },
     [token, pump, refresh]
   );
+
+  /** Stops recording now (the last piece is queued); uploads carry on in the background. */
+  const stopNow = useCallback(async () => {
+    const r = recorder.current;
+    if (r && r.state !== "inactive") {
+      await new Promise<void>((resolve) => {
+        r.addEventListener("stop", () => resolve(), { once: true });
+        r.stop();
+        setTimeout(resolve, 3000);
+      });
+    }
+    recorder.current = null;
+    mixRef.current?.close();
+    setStatus((s) => ({ ...s, recording: false }));
+    void pump();
+  }, [pump]);
 
   /** Stops recording and waits (up to `timeoutMs`) for every chunk to upload. Returns true when all are uploaded. */
   const stop = useCallback(
@@ -169,5 +224,5 @@ export function useRecorder(token: string) {
   /** Milliseconds since this segment started (for jumping to an answer in the recording). */
   const offset = useCallback(() => (started.current ? Date.now() - started.current : undefined), []);
 
-  return { status, start, stop, offset };
+  return { status, start, stop, stopNow, offset };
 }

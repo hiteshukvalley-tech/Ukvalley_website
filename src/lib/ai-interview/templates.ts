@@ -10,28 +10,43 @@
 export const NOTIFICATION_KINDS = [
   "invite",
   "reminder",
+  "continue",
   "rescheduled",
   "cancelled",
   "completed",
   "missed",
+  "deadline_changed",
   "hr_evaluation",
+  "decision_next_round",
+  "decision_hold",
+  "decision_reject",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 /** Sent by email only (no approved WhatsApp template needed). */
-export const EMAIL_ONLY_KINDS = ["missed", "hr_evaluation"] as const;
+export const EMAIL_ONLY_KINDS = ["continue", "missed", "hr_evaluation", "decision_next_round", "decision_hold", "decision_reject"] as const;
 export type EmailOnlyKind = (typeof EMAIL_ONLY_KINDS)[number];
 export const isEmailOnlyKind = (k: NotificationKind): k is EmailOnlyKind => (EMAIL_ONLY_KINDS as readonly string[]).includes(k);
+/** Has no WhatsApp template of its own but goes out on WhatsApp with the reminder's (GrowthValley: continue → reminder). */
+export const WHATSAPP_VIA_REMINDER: readonly NotificationKind[] = ["continue"];
 
 export const notificationKindLabel: Record<NotificationKind, string> = {
   invite: "Interview invitation",
   reminder: "Interview reminder",
+  continue: "Continue your interview (started, then stopped)",
   rescheduled: "Interview rescheduled",
   cancelled: "Interview cancelled",
   completed: "Interview completed (to candidate)",
   missed: "Missed interview: pick a new time",
+  deadline_changed: "New deadline (to candidate)",
   hr_evaluation: "Evaluation ready (to HR)",
+  decision_next_round: "HR decision: Next round (to candidate)",
+  decision_hold: "HR decision: On hold (to candidate)",
+  decision_reject: "HR decision: Not selected (to candidate)",
 };
+
+/** The decision email each HR decision sends when "Email the candidate" is ticked. */
+export const DECISION_EMAIL_KIND = { next_round: "decision_next_round", hold: "decision_hold", reject: "decision_reject" } as const;
 
 export const isNotificationKind = (v: unknown): v is NotificationKind =>
   typeof v === "string" && (NOTIFICATION_KINDS as readonly string[]).includes(v);
@@ -42,10 +57,11 @@ export const PLACEHOLDERS = {
   jobTitle: "Job applied for",
   companyName: "Company name",
   interviewDate: "Date and time in the candidate's time zone",
-  interviewDateIst: "Date and time in India time",
+  interviewDateIst: "Date and time in the company time zone (Settings → time zone; India time by default)",
   duration: "Interview length, e.g. 25 minutes",
   interviewLink: "The candidate's private interview link",
   joinWindow: "How long the link stays open",
+  deadline: "When the link closes, in the candidate's time zone",
   reminderWhen: "e.g. in 1 hour (reminders only)",
   hrEmail: "HR contact email",
   hrPhone: "HR contact phone",
@@ -69,7 +85,7 @@ const INSTRUCTIONS = `Before you start:
 • Use a laptop or desktop with Google Chrome or Microsoft Edge, a working camera and microphone, and a stable internet connection.
 • Sit in a quiet, well-lit place. The interview is recorded (video and audio) and transcribed.
 • The AI interviewer asks one question at a time. Answer out loud; you can check and correct the text before moving on.
-• If you cannot use a camera or microphone, open the link and choose "I need an alternative" — we will arrange another way. Nobody is rejected for this.`;
+• If you cannot use a camera or microphone, open the link and choose "I need an alternative": we will arrange another way. Nobody is rejected for this.`;
 
 export const DEFAULT_TEMPLATES: NotificationTemplates = {
   email: {
@@ -80,7 +96,7 @@ export const DEFAULT_TEMPLATES: NotificationTemplates = {
 Thank you for applying for {{jobTitle}}. The first round is a short interview with our AI interviewer, which you can take from your own computer.
 
 Interview time: {{interviewDate}}
-India time: {{interviewDateIst}}
+Our time: {{interviewDateIst}}
 Length: about {{duration}}
 Your link stays open for {{joinWindow}} after the start time, in case you are running late.
 
@@ -107,6 +123,18 @@ Your private interview link:
 
 Please check that your camera and microphone work before you start.`,
     },
+    // GrowthValley's "continue" email: sent once when a candidate started and then was inactive for a while.
+    continue: {
+      subject: "Continue your AI interview for {{jobTitle}} | {{companyName}}",
+      body: `Dear {{candidateName}},
+
+You started your AI interview for the position of {{jobTitle}} but have not finished it yet. Your answers so far are saved: open the same link to continue where you stopped. Please finish before {{deadline}}.
+
+Your private interview link:
+{{interviewLink}}
+
+If you had a technical problem, simply reply to this email and our HR team will help.`,
+    },
     rescheduled: {
       subject: "New time for your AI interview for {{jobTitle}}",
       body: `Dear {{candidateName}},
@@ -114,7 +142,7 @@ Please check that your camera and microphone work before you start.`,
 Your AI interview for {{jobTitle}} has a new time.
 
 New interview time: {{interviewDate}}
-India time: {{interviewDateIst}}
+Our time: {{interviewDateIst}}
 Length: about {{duration}}
 
 Your private interview link (the old link no longer works):
@@ -160,6 +188,37 @@ AI recommendation: {{recommendation}}
 The score is a recommendation only. Review the recording, transcript and evidence before deciding:
 {{adminLink}}`,
     },
+    // GrowthValley's "update" email: HR changed or reopened the deadline.
+    deadline_changed: {
+      subject: "Updated: your AI interview for {{jobTitle}} | {{companyName}}",
+      body: `Dear {{candidateName}},
+
+The time to complete your AI interview for the position of {{jobTitle}} has been changed. You can now take it any time before {{deadline}}.
+
+Your private interview link:
+{{interviewLink}}
+
+It takes about {{duration}}. Please use a laptop or desktop with a working camera and microphone, in a quiet place, with Google Chrome or Microsoft Edge.`,
+    },
+    // GrowthValley's decision emails (aiInterviewConfigService.js), sent only when HR ticks "Email the candidate".
+    decision_next_round: {
+      subject: "Next steps for your application: {{jobTitle}} | {{companyName}}",
+      body: `Dear {{candidateName}},
+
+Thank you for taking the AI interview for the position of {{jobTitle}}. We are pleased to tell you that you have been selected for the next round. Our HR team will contact you shortly with the details.`,
+    },
+    decision_hold: {
+      subject: "Update on your application: {{jobTitle}} | {{companyName}}",
+      body: `Dear {{candidateName}},
+
+Thank you for taking the AI interview for the position of {{jobTitle}}. Your application is currently on hold while we complete our review. We will contact you as soon as we have an update.`,
+    },
+    decision_reject: {
+      subject: "Update on your application: {{jobTitle}} | {{companyName}}",
+      body: `Dear {{candidateName}},
+
+Thank you for taking the time to complete the AI interview for the position of {{jobTitle}} at {{companyName}}. After careful review, we have decided not to move forward with your application at this time. We appreciate your interest and wish you every success.`,
+    },
   },
   whatsapp: {
     invite: { name: "ai_interview_invite", language: "en", params: ["candidateName", "jobTitle", "interviewDate", "interviewLink"] },
@@ -167,6 +226,8 @@ The score is a recommendation only. Review the recording, transcript and evidenc
     rescheduled: { name: "ai_interview_rescheduled", language: "en", params: ["candidateName", "jobTitle", "interviewDate", "interviewLink"] },
     cancelled: { name: "ai_interview_cancelled", language: "en", params: ["candidateName", "jobTitle", "interviewDate"] },
     completed: { name: "ai_interview_completed", language: "en", params: ["candidateName", "jobTitle"] },
+    // GrowthValley's "update" WhatsApp: "Hi {{1}}, your AI interview for {{2}} can now be taken until {{3}}: {{4}}".
+    deadline_changed: { name: "ai_interview_update", language: "en", params: ["candidateName", "jobTitle", "deadline", "interviewLink"] },
   },
 };
 
@@ -189,6 +250,8 @@ export function unknownPlaceholders(text: string): string[] {
 export const isPlaceholder = (v: unknown): v is Placeholder => typeof v === "string" && Object.hasOwn(PLACEHOLDERS, v);
 
 export const EMAIL_SUBJECT_MAX = 200;
-export const EMAIL_BODY_MAX = 5000;
+export const EMAIL_BODY_MIN = 10;
+/** GrowthValley's limit: a message of 10 to 3000 characters (every built-in text fits). */
+export const EMAIL_BODY_MAX = 3000;
 export const WA_NAME = /^[a-z0-9_]{1,512}$/;
 export const WA_LANGUAGE = /^[a-z]{2,3}(?:_[A-Z]{2})?$/;

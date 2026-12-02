@@ -188,7 +188,7 @@ function PipelineBar({ pct, count, label, delay }: { pct: number; count: number;
       <div className="h-2 flex-1 overflow-hidden rounded-full bg-uk-line/50 dark:bg-white/[0.06]">
         <div className="h-full rounded-full bg-gradient-to-r from-uk-blue to-uk-blue-bright transition-all duration-700 ease-out" style={{ width: `${width}%` }} />
       </div>
-      <span className="text-[0.7rem] font-semibold tabular-nums text-uk-body/70 dark:text-white/70"><Tx>{count}</Tx></span>
+      <span className="text-[0.7rem] font-semibold tabular-nums text-uk-body/70 dark:text-white/70"><Tx>{String(count)}</Tx></span>
     </div>
   );
 }

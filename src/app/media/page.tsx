@@ -87,7 +87,7 @@ export default async function MediaPage() {
                 { t: "Only facts we can back up", d: "Figures and examples come from our own records. If we can't verify something, we say so." },
               ].map((p, i) => (
                 <div key={p.t} className={`${cardCls} flex flex-col gap-3`}>
-                  <span className="font-heading text-3xl font-bold tabular-nums text-uk-blue/80">{String(i + 1).padStart(2, "0")}</span>
+                  <span className="font-heading text-3xl font-bold tabular-nums text-uk-blue/80" data-scan-skip="">{String(i + 1).padStart(2, "0")}</span>
                   <h3 className="font-heading text-lg font-bold text-uk-heading">{ukText(p.t)}</h3>
                   <p className="text-sm leading-relaxed text-uk-gray">{ukText(p.d)}</p>
                 </div>
@@ -153,10 +153,10 @@ export default async function MediaPage() {
               </Reveal>
               <FactRows
                 rows={[
-                  { term: <a href={mailto} className="text-uk-blue underline-offset-4 hover:underline">{email}</a>, desc: ukText("Interview requests, technical briefings and background.") },
+                  { term: <a href={mailto} className="text-uk-blue underline-offset-4 hover:underline">{ukText(email)}</a>, desc: ukText("Interview requests, technical briefings and background.") },
                   { term: founder.name, desc: ukText(`${founder.role}, and the official spokesperson on the record.`) },
                   { term: ukText("One business day"), desc: ukText("Every press enquiry is answered within it, sooner when you are on deadline.") },
-                  ...(phone ? [{ term: <a href={`tel:${phone.replace(/[^\d+]/g, "")}`} className="text-uk-blue underline-offset-4 hover:underline">{phone}</a>, desc: ukText("For urgent press enquiries, mention it is for a story.") }] : []),
+                  ...(phone ? [{ term: <a href={`tel:${phone.replace(/[^\d+]/g, "")}`} className="text-uk-blue underline-offset-4 hover:underline">{ukText(phone)}</a>, desc: ukText("For urgent press enquiries, mention it is for a story.") }] : []),
                 ]}
               />
             </div>

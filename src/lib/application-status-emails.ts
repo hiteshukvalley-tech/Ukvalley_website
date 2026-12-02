@@ -1,4 +1,6 @@
-import { applicationStatusLabel, isInterviewStatus, type ApplicationStatus, type EmailStatus } from "./applications-validation";
+import { applicationStatusLabel, isInterviewStatus, type ApplicationStatus } from "./applications-validation.ts";
+import { durationText, interviewersOf } from "./interview-team.ts";
+import { INTERVIEW_ZONE_KEY, interviewStart, zoneName } from "./interview-zone.ts";
 
 // Emails to job applicants. HR can email an applicant only about the statuses
 // in EMAIL_STATUSES (applications-validation.ts); "new" is the automatic
@@ -44,13 +46,15 @@ export type ExtraField = {
 const INTERVIEW_FIELDS: ExtraField[] = [
   { key: "interviewDate", label: "Interview date", type: "date" },
   { key: "interviewTime", label: "Interview time", type: "time" },
-  { key: "interviewMode", label: "Interview mode", type: "select", options: ["Online", "Offline"] },
+  { key: "interviewMode", label: "Interview mode", type: "select", options: ["Online", "Offline", "Phone"] },
   { key: "interviewVenue", label: "Venue / meeting link", type: "text", placeholder: "Online: https://meet.google.com/… · Offline: the office address" },
-  { key: "interviewerName", label: "Interviewer name (optional)", type: "text", placeholder: "e.g. Priya Sharma, Technical Lead" },
-  { key: "interviewerEmail", label: "Interviewer email (optional)", type: "email", placeholder: "interviewer@ukvalley.com" },
-  { key: "interviewerPhone", label: "Interviewer contact number (optional)", type: "tel", placeholder: "e.g. +91 98765 43210" },
+  // Interviewers (several, each with name / email / phone) and the length have their own editor
+  // (interview-team.ts), saved as `interviewers` and `interviewDuration` (see cleanExtras).
   { key: "interviewAgenda", label: "Agenda (optional)", type: "textarea", placeholder: "e.g. Introduction, technical round, Q&A" },
 ];
+
+/** Detail keys of the interview team, kept with the interview fields (not typed in a box of their own). */
+export const TEAM_KEYS = ["interviewers", "interviewDuration"] as const;
 
 /** Extra details HR fills in before sending a status email (none for most statuses). */
 export const STATUS_FIELDS: Record<ApplicationStatus, ExtraField[]> = {
@@ -89,8 +93,13 @@ export type Extras = Record<string, string>;
 /** The parts of the email HR can edit. */
 export type EditableEmail = { subject: string; message: string; closing: string };
 
-/** Statuses with a ready-made email: the status emails plus the "application received" thank-you. */
-export type TemplateStatus = "new" | EmailStatus;
+/**
+ * Statuses with a ready-made email: every status. The status emails plus the
+ * "application received" thank-you are sent from the status form; the others
+ * (under review, interview missed, offer issued / accepted / rejected, did not
+ * join) are GrowthValley's starting texts for those statuses.
+ */
+export type TemplateStatus = ApplicationStatus;
 
 const templates: Record<TemplateStatus, (a: EmailApplicant) => EditableEmail> = {
   new: ({ name, position }) => ({
@@ -101,6 +110,15 @@ Thank you for applying for the position of ${position} at Ukvalley Technologies.
 
 Below are your application details:`,
     closing: `Our HR team reviews every application carefully. If your profile matches our requirements, we will contact you within 7 working days with the next steps.`,
+  }),
+  reviewing: ({ name, position }) => ({
+    subject: `Your Application Is Under Review: ${position} | Ukvalley Technologies`,
+    message: `Dear ${name},
+
+Thank you for your interest in the position of ${position} at Ukvalley Technologies. Your application is now being reviewed by our hiring team.
+
+Below are your application details:`,
+    closing: `We will contact you with the next steps as soon as the review is complete.`,
   }),
   shortlisted: ({ name, position }) => ({
     subject: `You Have Been Shortlisted: ${position} | Ukvalley Technologies`,
@@ -117,6 +135,13 @@ Below are your application details:`,
 
 We are pleased to invite you for an interview for the position of ${position} at Ukvalley Technologies. Below are the details:`,
     closing: `Please ensure you are available at the scheduled time and keep a copy of your resume handy. Kindly reply to this email to confirm your availability, or let us know if you need to reschedule.`,
+  }),
+  "no-show": ({ name, position }) => ({
+    subject: `Missed Interview: ${position} | Ukvalley Technologies`,
+    message: `Dear ${name},
+
+We noticed that you were not able to attend the scheduled interview for the position of ${position}.`,
+    closing: `If you are still interested in this role, please reply to this email and let us know, and we will see whether another slot is possible.`,
   }),
   "next-round": ({ name, position }) => ({
     subject: `Next Round Interview Scheduled: ${position} | Ukvalley Technologies`,
@@ -154,10 +179,33 @@ Below are your details:`,
     subject: `Update on Your Application: ${position} | Ukvalley Technologies`,
     message: `Dear ${name},
 
-Thank you for taking the time to apply for the position of ${position} at Ukvalley Technologies, and for your interest in joining our team.
+Thank you for your interest in joining our organization and for taking the time to apply for a position with us.
 
-After careful consideration, we regret to inform you that we will not be moving forward with your application at this time, as we have decided to proceed with candidates whose experience more closely matches the requirements of this role.`,
-    closing: `We truly appreciate the effort you put into your application. We will keep your details on file and may reach out if a suitable opening comes up in the future. We wish you every success in your career.`,
+After careful consideration of your profile and our current hiring requirements, we regret to inform you that we will not be moving forward with your application at this stage.`,
+    closing: `We sincerely appreciate the time and effort you have invested in exploring this opportunity. We recognize the value of your skills and experience and encourage you to consider future openings that may align with your professional background.
+
+Thank you once again for considering Ukvalley Technologies as a potential employer. We wish you continued success in your professional journey and future endeavors.`,
+  }),
+  "offer-issued": ({ name, position }) => ({
+    subject: `Offer Letter: ${position} | Ukvalley Technologies`,
+    message: `Dear ${name},
+
+We are happy to share your offer letter for the position of ${position} at Ukvalley Technologies.`,
+    closing: `Please review it and reply to this email to confirm your acceptance.`,
+  }),
+  "offer-accepted": ({ name, position }) => ({
+    subject: `Offer Accepted: ${position} | Ukvalley Technologies`,
+    message: `Dear ${name},
+
+Thank you for accepting our offer for the position of ${position}. We are excited to have you join the team.`,
+    closing: `Our HR team will share your joining details shortly.`,
+  }),
+  "offer-declined": ({ name, position }) => ({
+    subject: `Offer Update: ${position} | Ukvalley Technologies`,
+    message: `Dear ${name},
+
+Thank you for letting us know your decision about the offer for the position of ${position}. We respect your choice and wish you the very best.`,
+    closing: `You are welcome to apply again in the future.`,
   }),
   hired: ({ name, position }) => ({
     subject: `Welcome to Ukvalley Technologies: Joining Details | ${position}`,
@@ -168,11 +216,18 @@ Congratulations and welcome to Ukvalley Technologies! We are delighted to confir
 Below are your joining details:`,
     closing: `Please carry your original documents (identity proof, educational certificates and previous employment documents, if any) on your first day. Kindly reply to this email to confirm your joining.`,
   }),
+  "not-joined": ({ name, position }) => ({
+    subject: `Joining Update: ${position} | Ukvalley Technologies`,
+    message: `Dear ${name},
+
+We understand that you will not be joining us for the position of ${position}. Thank you for letting us know.`,
+    closing: `We wish you all the best for the future.`,
+  }),
 };
 
-/** The default subject, opening and closing for a status, addressed to this applicant. */
+/** The default subject, opening and closing for a status, addressed to this applicant (as GrowthValley, "Under review" for an unknown one). */
 export function statusEmailTemplate(status: TemplateStatus, applicant: EmailApplicant): EditableEmail {
-  return templates[status](applicant);
+  return (templates[status] ?? templates.reviewing)(applicant);
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +304,15 @@ function formatTime(v: string): string {
   return `${String(((h + 11) % 12) + 1).padStart(2, "0")}:${m[2]} ${h < 12 ? "AM" : "PM"}`;
 }
 
+/**
+ * " (Greenwich Mean Time)" after an interview time set in a company time zone other than India
+ * time; nothing for India time (GrowthValley's emails show the time alone).
+ */
+function zoneSuffix(date: string, time: string, zone: string): string {
+  if (!zone || zone === "Asia/Kolkata" || zone === "Asia/Calcutta") return "";
+  return ` (${zoneName(zone, interviewStart(date, time, zone) ?? undefined)})`;
+}
+
 /** A short reference for the application, e.g. "UKV-3F9A1C2B". */
 export const applicationRef = (id: string) => `UKV-${id.replace(/-/g, "").slice(0, 8).toUpperCase()}`;
 
@@ -280,14 +344,21 @@ export function emailDetails(status: ApplicationStatus, a: EmailApplicant, x: Ex
       if (status === "next-round") rows.push(["Interview Round", v("interviewRound") || "To be confirmed"]);
       rows.push(
         ["Interview Date", v("interviewDate") ? formatDate(v("interviewDate")) : "To be confirmed"],
-        ["Interview Time", v("interviewTime") ? formatTime(v("interviewTime")) : "To be confirmed"],
+        ["Interview Time", v("interviewTime") ? `${formatTime(v("interviewTime"))}${zoneSuffix(v("interviewDate"), v("interviewTime"), v(INTERVIEW_ZONE_KEY))}` : "To be confirmed"],
         ["Interview Mode", v("interviewMode") || "To be confirmed"],
         ["Venue / Link", v("interviewVenue") || "To be confirmed"],
       );
-      // Interviewer details: only the ones HR filled in.
-      if (v("interviewerName")) rows.push(["Interviewer Name", v("interviewerName")]);
-      if (v("interviewerEmail")) rows.push(["Interviewer Email", v("interviewerEmail")]);
-      if (v("interviewerPhone")) rows.push(["Interviewer Contact", v("interviewerPhone")]);
+      if (v("interviewDuration")) rows.push(["Duration", durationText(v("interviewDuration"))]);
+      // The interviewers: one row each ("Name" with email / phone under it). Older
+      // interviews typed one interviewer in its own fields: shown as before.
+      if (v("interviewers")) {
+        const people = interviewersOf(x);
+        people.forEach((p, i) => rows.push([people.length > 1 ? `Interviewer ${i + 1}` : "Interviewer", [p.name, p.email, p.phone].filter(Boolean).join("\n")]));
+      } else {
+        if (v("interviewerName")) rows.push(["Interviewer Name", v("interviewerName")]);
+        if (v("interviewerEmail")) rows.push(["Interviewer Email", v("interviewerEmail")]);
+        if (v("interviewerPhone")) rows.push(["Interviewer Contact", v("interviewerPhone")]);
+      }
       if (v("interviewAgenda")) rows.push(["Agenda", v("interviewAgenda")]);
       if (v("rescheduleReason")) rows.push(["Reason for Change", v("rescheduleReason")]);
       return rows;
@@ -336,6 +407,8 @@ export function renderApplicantEmail(opts: {
   rows?: [string, string][];
   button?: { label: string; href: string };
   signature?: { name: string; title: string } | null;
+  /** header badge text (defaults per status) */
+  badge?: string;
 }): { subject: string; html: string; text: string } {
   const { status, applicant, email, brand } = opts;
   const extras = opts.extras ?? {};
@@ -383,7 +456,7 @@ ${rowHtml}
 <tr><td style="padding:22px 32px 18px;border-bottom:1px solid #eef0f4">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
 <td style="vertical-align:middle"><img src="${esc(brand.logoUrl)}" alt="${esc(brand.company)}" height="38" style="display:block;height:38px;width:auto;border:0"></td>
-<td align="right" style="vertical-align:middle"><span style="display:inline-block;padding:6px 12px;border-radius:999px;background:${color}1a;color:${color};font-size:12px;font-weight:700;letter-spacing:.03em;${FONT}">${esc(badge[status])}</span></td>
+<td align="right" style="vertical-align:middle"><span style="display:inline-block;padding:6px 12px;border-radius:999px;background:${color}1a;color:${color};font-size:12px;font-weight:700;letter-spacing:.03em;${FONT}">${esc(opts.badge || badge[status])}</span></td>
 </tr></table>
 </td></tr>
 <tr><td style="padding:30px 32px 8px;${FONT}">
@@ -428,5 +501,21 @@ ${signature ? `<p style="margin:26px 0 4px;font-size:15px;color:#1f2937">Best Re
 export function cleanExtras(status: ApplicationStatus, extras: Extras): Extras {
   const out: Extras = {};
   for (const f of STATUS_FIELDS[status]) out[f.key] = (extras[f.key] ?? "").trim().slice(0, 500);
+  // The interview team (JSON list and minutes) goes with the interview fields.
+  if (isInterviewStatus(status) && STATUS_FIELDS[status].length) {
+    if (extras.interviewers) out.interviewers = extras.interviewers.slice(0, 5000);
+    if (extras.interviewDuration) out.interviewDuration = extras.interviewDuration.replace(/\D/g, "").slice(0, 3);
+    // The time zone the day and time were typed in (interview-zone.ts), when one was set.
+    const zone = (extras[INTERVIEW_ZONE_KEY] ?? "").trim();
+    if (zone && /^[A-Za-z0-9_+\-/]{1,64}$/.test(zone)) out[INTERVIEW_ZONE_KEY] = zone;
+    // The first interviewer also in the older single fields, which other parts read
+    // (Round 2 booking, search): the email shows the list, not these.
+    const first = interviewersOf(out)[0] ?? interviewersOf(extras)[0];
+    if (first) {
+      out.interviewerName = first.name.slice(0, 500);
+      out.interviewerEmail = first.email.slice(0, 500);
+      if (first.phone) out.interviewerPhone = first.phone.slice(0, 500);
+    }
+  }
   return out;
 }

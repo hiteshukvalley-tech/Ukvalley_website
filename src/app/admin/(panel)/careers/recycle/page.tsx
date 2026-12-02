@@ -21,8 +21,8 @@ export default async function RecycleOpeningsPage() {
     <>
       <PageHeader
         title="Recycle openings"
-        crumbs={[{ label: "Careers", href: "/admin/careers" }, { label: "Recycle openings" }]}
-        description="Job openings deleted from Careers. Restore one to put it back in Careers as it was (published or draft), or delete it forever. Applications are kept either way."
+        crumbs={[{ label: "Job openings", href: "/admin/careers" }, { label: "Recycle openings" }]}
+        description="Job openings deleted from Careers. Restore one to put it back in Careers as it was (published, draft or closed), or delete it forever. Applications are kept either way."
         action={
           <Link
             href="/admin/careers"
@@ -36,7 +36,8 @@ export default async function RecycleOpeningsPage() {
       {dbError && (
         <div role="alert" className="mb-6 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
           <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>Could not read deleted openings ({dbError}).</span>
+          <span className="flex-1">Could not read deleted openings ({dbError}).</span>
+          <Link href="/admin/careers/recycle" className="text-sm font-semibold underline">Try again</Link>
         </div>
       )}
 
@@ -75,10 +76,12 @@ export default async function RecycleOpeningsPage() {
                         className={
                           c.published
                             ? "rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
-                            : "rounded-full bg-uk-surface-3 px-2 py-0.5 text-xs font-semibold text-uk-muted"
+                            : c.closed
+                              ? "rounded-full bg-uk-surface-3 px-2 py-0.5 text-xs font-semibold text-uk-heading"
+                              : "rounded-full bg-uk-surface-3 px-2 py-0.5 text-xs font-semibold text-uk-muted"
                         }
                       >
-                        {c.published ? "Published" : "Draft"}
+                        {c.published ? "Published" : c.closed ? "Closed" : "Draft"}
                       </span>
                     </td>
                     <td className={td}>

@@ -1,6 +1,6 @@
 "use server";
 
-import { requireAdmin } from "@/lib/admin-session";
+import { currentPanel, requireAdmin } from "@/lib/admin-session";
 import { searchRecords, type RecordResult } from "@/lib/panel-search";
 
 /**
@@ -10,8 +10,10 @@ import { searchRecords, type RecordResult } from "@/lib/panel-search";
  */
 export async function searchRecordsAction(query: string): Promise<RecordResult> {
   const user = await requireAdmin();
+  // The HR panel finds candidates only (applicants, email logs, job openings, AI interviews), as on GrowthValley.
+  const hrPanel = (await currentPanel()) === "hr";
   try {
-    return await searchRecords(user.role, user.access, String(query ?? ""));
+    return await searchRecords(user.role, user.access, String(query ?? ""), hrPanel);
   } catch {
     return { hits: [], more: 0, dbError: "Could not search the database." };
   }

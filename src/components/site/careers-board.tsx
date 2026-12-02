@@ -16,6 +16,8 @@ export type JobListing = {
   slug: string;
   role: string;
   summary: string;
+  /** "Short intro" (the line under the role title); blank = the first line of About the role */
+  short?: string;
   location: string;
   type: JobType;
   mode: JobMode;
@@ -80,7 +82,7 @@ export function CareersBoard({ jobs }: { jobs: JobListing[] }) {
     () =>
       jobs.filter(
         (j) =>
-          hasWords(`${j.role} ${j.summary} ${j.type}`, filters.position) &&
+          hasWords(`${j.role} ${j.short ?? ""} ${j.summary} ${j.type}`, filters.position) &&
           hasWords(`${j.location} ${j.mode}`, filters.location) &&
           matchesExperience(filters.experience, j.experienceMin, j.experienceMax) &&
           (!filters.type || j.type === filters.type)
@@ -157,7 +159,7 @@ export function CareersBoard({ jobs }: { jobs: JobListing[] }) {
                 }
               >
                 <Tx>{o.label}</Tx>
-                <span className={on ? "text-xs text-uk-white/80" : "text-xs text-uk-muted"}>{count}</span>
+                <span className={on ? "text-xs text-uk-white/80" : "text-xs text-uk-muted"} data-scan-skip="">{count}</span>
               </button>
             );
           })}
@@ -166,12 +168,12 @@ export function CareersBoard({ jobs }: { jobs: JobListing[] }) {
           <p aria-live="polite" className="text-sm text-uk-muted">
             {filtering ? (
               <>
-                <span className="font-semibold text-uk-heading"><Tx>{results.length}</Tx></span> <T>of</T> {jobs.length}{" "}
+                <span className="font-semibold text-uk-heading" data-scan-skip="">{results.length}</span> <T>of</T> <span data-scan-skip="">{jobs.length}</span>{" "}
                 {jobs.length === 1 ? <T>open role matches your search</T> : <T>open roles match your search</T>}
               </>
             ) : (
               <>
-                <span className="font-semibold text-uk-heading"><Tx>{jobs.length}</Tx></span> <Tx>{`open role${jobs.length === 1 ? "" : "s"}`}</Tx>
+                <span className="font-semibold text-uk-heading" data-scan-skip="">{jobs.length}</span> <Tx>{`open role${jobs.length === 1 ? "" : "s"}`}</Tx>
               </>
             )}
           </p>
@@ -288,7 +290,7 @@ function JobCard({ job: j, today }: { job: JobListing; today?: string }) {
           </Link>
         </h3>
         {/* "About the role" can be long: the card shows its first paragraph (up to 3 lines), the job page shows it all */}
-        {j.summary && <p className="line-clamp-3 text-sm text-uk-gray wrap-anywhere"><Tx>{j.summary.split("\n")[0]}</Tx></p>}
+        {(j.short || j.summary) && <p className="line-clamp-3 text-sm text-uk-gray wrap-anywhere"><Tx>{j.short || j.summary.split("\n")[0]}</Tx></p>}
         <ul className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-uk-gray" aria-label="Job details">
           <li className="inline-flex min-w-0 items-center gap-1.5 wrap-anywhere">
             <MapPin className="h-3.5 w-3.5 flex-none text-uk-blue" aria-hidden />
@@ -307,8 +309,9 @@ function JobCard({ job: j, today }: { job: JobListing; today?: string }) {
           </li>
           <li className="inline-flex items-center gap-1.5">
             <CalendarDays className="h-3.5 w-3.5 text-uk-blue" aria-hidden />
-            <time dateTime={j.postedAt} title={formatPostedDate(j.postedAt)}>
-              <Tx>{today ? postedLabel(j.postedAt, today) : `Posted ${formatPostedDate(j.postedAt)}`}</Tx>
+            {/* One format on every role, from the server and in the browser (QA): the date; "3 days ago" as the tip. */}
+            <time dateTime={j.postedAt} title={today ? postedLabel(j.postedAt, today) : undefined}>
+              <Tx>{`Posted ${formatPostedDate(j.postedAt)}`}</Tx>
             </time>
           </li>
         </ul>

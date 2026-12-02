@@ -307,7 +307,7 @@ export default async function SolutionPage({ params }: Props) {
               <ul className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {s.youProvide.map((y, i) => (
                   <li key={y} className="flex items-start gap-3 rounded-xl border border-uk-line bg-uk-surface px-4 py-3 text-sm leading-relaxed text-uk-body">
-                    <span className="flex h-6 w-6 flex-none items-center justify-center rounded-md bg-uk-blue/12 font-heading text-xs font-bold text-uk-blue">
+                    <span className="flex h-6 w-6 flex-none items-center justify-center rounded-md bg-uk-blue/12 font-heading text-xs font-bold text-uk-blue" data-scan-skip="">
                       {i + 1}
                     </span>
                     {ukText(y)}

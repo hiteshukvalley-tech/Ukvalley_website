@@ -2,7 +2,9 @@ import { CircleAlert, KeyRound, ShieldCheck } from "lucide-react";
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
 import { keyDef } from "@/lib/integration-keys-shared";
 import { keyHistory, keyStatuses } from "@/lib/integration-keys";
+import { integrationGroups } from "@/lib/integration-keys-sets";
 import { KeysForm } from "./keys-form";
+import { IntegrationSets } from "./sets-section";
 
 const code = "rounded bg-uk-surface-2 px-1 font-mono text-xs";
 
@@ -24,23 +26,22 @@ export async function ApiKeysSection({ heading = true }: { heading?: boolean }) 
       dbError = e instanceof Error ? e.message : "The database can't be reached.";
     }
   }
-  const [statuses, history] = await Promise.all([
+  const [statuses, history, groups] = await Promise.all([
     keyStatuses({ recordingsExist: recordings }),
     db && !dbError ? keyHistory(20).catch(() => []) : Promise.resolve([]),
+    integrationGroups(),
   ]);
-  const missing = statuses.filter((s) => s.source === "none").length;
 
   return (
     <section id="api-keys" className="scroll-mt-24 space-y-6">
       {heading && (
         <div>
           <h2 className="flex items-center gap-2 font-heading text-xl font-semibold text-uk-heading">
-            <KeyRound className="h-5 w-5 text-uk-blue" /> API keys
+            <KeyRound className="h-5 w-5 text-uk-blue" /> Connected services
           </h2>
           <p className="mt-1 max-w-3xl text-sm text-uk-muted">
-            Keys for the services the site connects to: Claude (AI interviews), Deepgram speech-to-text, Google Calendar, WhatsApp and recording storage.
-            Add, replace or remove them here; they are used at once, with no restart, and win over the same keys in the server&apos;s .env file.
-            {missing > 0 ? ` ${missing} not set yet.` : ""}
+            The company email (SMTP) and the keys for recording storage, WhatsApp, speech-to-text (Deepgram) and Google Calendar. You can save several sets per service (for example a main and a backup)
+            and switch between them with “Use this”; the set in use is used instead of the server file (.env) straight away, without a restart.
           </p>
         </div>
       )}
@@ -64,10 +65,11 @@ export async function ApiKeysSection({ heading = true }: { heading?: boolean }) 
             <span className={code}>MONGODB_URI</span> <span className={code}>AUTH_SECRET</span> <span className={code}>ADMIN_EMAIL</span>{" "}
             <span className={code}>ADMIN_PASSWORD</span> <span className={code}>SITE_URL</span> <span className={code}>API_URL</span> and every{" "}
             <span className={code}>NEXT_PUBLIC_…</span> value. Changing <span className={code}>AUTH_SECRET</span> makes the keys saved here unreadable (they would need to be entered again).
-            The HR mail server (SMTP) has its own form in Site settings.
           </p>
         </div>
       </div>
+
+      <IntegrationSets groups={groups} canEdit={db && !dbError} />
 
       <KeysForm statuses={statuses} />
 
@@ -78,7 +80,7 @@ export async function ApiKeysSection({ heading = true }: { heading?: boolean }) 
             {history.map((h, n) => (
               <li key={n} className="flex flex-wrap justify-between gap-2 py-2">
                 <span className="text-uk-body">
-                  {keyDef(h.name)?.label ?? h.name} <span className="text-uk-muted">({h.action === "set" ? "added or replaced" : "removed"})</span>
+                  {keyDef(h.name)?.label ?? h.name} <span className="text-uk-muted">({h.action === "set" ? "added or replaced" : h.action === "activated" ? "put in use" : "removed"})</span>
                 </span>
                 <span className="text-xs text-uk-muted">
                   {h.by} · {new Date(h.at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}

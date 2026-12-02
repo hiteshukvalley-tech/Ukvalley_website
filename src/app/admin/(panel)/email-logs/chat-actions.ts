@@ -40,7 +40,10 @@ export type Chat = {
   problems: string[];
   /** false when no HR email (SMTP) is set up, so the applicant's emails can't be read */
   mailbox: boolean;
+  /** email is set up for this user */
   canSend: boolean;
+  /** an application was found from this address (only applicants can be written to) */
+  hasApplication: boolean;
 };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -102,6 +105,7 @@ export async function loadChatAction(rawEmail: string): Promise<Chat | { error: 
     ].filter((p): p is string => !!p),
     mailbox: mailboxes.length > 0,
     canSend,
+    hasApplication: !!app,
   };
 }
 
@@ -116,7 +120,7 @@ export async function sendChatAction(rawEmail: string, rawMessage: string): Prom
   if (!message) return { ok: false, message: "Write a message first." };
   if (message.length > MESSAGE_MAX) return { ok: false, message: `Keep the message to ${MESSAGE_MAX} characters or fewer.` };
   if (!(await hasMailer(me.id))) {
-    return { ok: false, message: "Email is not set up yet: add your own SMTP in Settings, or an admin can add the HR SMTP in Site settings." };
+    return { ok: false, message: "Email is not set up yet: add your own SMTP in Settings, or HR or an admin can add the company email in Settings → Connected services." };
   }
 
   // Only applicants can be emailed from the HR mailbox, never any address.

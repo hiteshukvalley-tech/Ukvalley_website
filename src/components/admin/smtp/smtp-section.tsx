@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, MailWarning, Server } from "lucide-react";
+import { CircleAlert, CircleCheck, Info, MailWarning, Server } from "lucide-react";
 import { getSmtpConfig, getSmtpForAdmin, scopeKey, type SmtpScope } from "@/lib/smtp-settings";
 import { SmtpForm } from "./smtp-form";
 
@@ -10,8 +10,12 @@ const securityLabel = { ssl: "SSL/TLS", starttls: "STARTTLS", none: "no encrypti
  * (Settings, or Users → edit). `testTo` pre-fills the test email's address.
  */
 export async function SmtpSection({
-  scope, testTo, title, description, who = "This user",
+  scope, testTo, title, description, who = "This user", note, anchor = "smtp",
 }: {
+  /** the section's id (jump links); a page with two mail servers gives each its own */
+  anchor?: string;
+  /** an extra note under the description (e.g. which emails this mail server is NOT for) */
+  note?: React.ReactNode;
   scope: SmtpScope;
   testTo: string;
   title: string;
@@ -37,14 +41,20 @@ export async function SmtpSection({
       : active === "saved"
         ? `${who} send${who === "You" ? "" : "s"} emails through ${who === "You" ? "your" : "their"} own mail server.`
         : active === "hr"
-          ? `${who} ${who === "You" ? "have" : "has"} no own mail server — emails go out through the HR email settings.`
-          : "Email is off — no own mail server and no HR email settings yet.";
+          ? `${who} ${who === "You" ? "have" : "has"} no own mail server — emails go out through the company email (Connected services).`
+          : "Email is off — no own mail server and no company email (Connected services) yet.";
 
   return (
-    <section id="smtp" className="scroll-mt-24 space-y-6">
+    <section id={anchor} className="scroll-mt-24 space-y-6">
       <div>
         <h2 className="font-heading text-xl font-semibold text-uk-heading">{title}</h2>
         <p className="mt-1 text-sm text-uk-muted">{description}</p>
+        {note && (
+          <p data-testid="own-mailbox-note" className="mt-2 flex items-start gap-2 rounded-lg border border-uk-line bg-uk-surface px-3 py-2 text-sm text-uk-body">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-uk-muted" />
+            <span>{note}</span>
+          </p>
+        )}
       </div>
 
       {dbError && (
@@ -76,7 +86,7 @@ export async function SmtpSection({
           {active === "hr" && hr && (
             <p className="flex flex-wrap items-center gap-x-2 text-uk-body">
               <Server className="h-3.5 w-3.5 text-uk-muted" />
-              HR: {hr.config.host} · {hr.config.fromEmail || hr.config.user}
+              Company email: {hr.config.host} · {hr.config.fromEmail || hr.config.user}
             </p>
           )}
           {saved && (

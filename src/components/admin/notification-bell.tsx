@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "@/components/site/intent-link";
-import { Bell, CalendarClock, CheckCheck, CircleAlert, FileUser, Loader2, MailOpen } from "lucide-react";
+import { Bell, BellRing, CalendarClock, CheckCheck, CircleAlert, FileUser, Loader2, MailOpen } from "lucide-react";
 import { loadNotificationsAction, markNotificationsReadAction } from "@/app/admin/(panel)/notifications-actions";
 import type { NotificationFeed, NotificationKind } from "@/lib/notifications";
 import { cn } from "@/lib/utils";
 
-const ICONS = { application: FileUser, interview: CalendarClock, reply: MailOpen } satisfies Record<NotificationKind, unknown>;
-const LABELS: Record<NotificationKind, string> = { application: "New application", interview: "Interview today", reply: "New message" };
+const ICONS = { application: FileUser, interview: CalendarClock, reply: MailOpen, reminder: BellRing } satisfies Record<NotificationKind, unknown>;
+const LABELS: Record<NotificationKind, string> = { application: "New application", interview: "Interview today", reply: "New message", reminder: "Needs action" };
 
 /** Checks for new notifications this often while the panel is open in a tab. */
 const REFRESH_MS = 2 * 60 * 1000;
@@ -177,7 +177,7 @@ export function NotificationBell() {
                               {n.detail && <span className="block truncate text-xs text-uk-muted">{n.detail}</span>}
                             </span>
                             <span className="flex shrink-0 items-center gap-2 text-[11px] text-uk-muted">
-                              {n.kind === "interview" ? (n.time ? clock(n.time) : "Today") : timeAgo(n.at, now)}
+                              {n.kind === "interview" ? (n.time ? clock(n.time) : "Today") : n.kind === "reminder" ? "Today" : timeAgo(n.at, now)}
                               {n.unread && <span className="h-2 w-2 rounded-full bg-uk-blue" aria-label="New" />}
                             </span>
                           </Link>
@@ -188,7 +188,7 @@ export function NotificationBell() {
                 )}
                 {!feed.mailbox && (
                   <p className="border-t border-uk-line px-4 py-3 text-xs text-uk-muted">
-                    Applicants' emails to HR appear here once the HR email (SMTP) is set up in Site settings.
+                    Applicants' emails to HR appear here once the company email (SMTP) is set up in Settings → Connected services.
                   </p>
                 )}
               </>

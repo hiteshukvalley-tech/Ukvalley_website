@@ -101,7 +101,7 @@ export default async function SitemapPage() {
               {groups.map((g) => (
                 <Reveal key={g.title} className="rounded-2xl border border-uk-line bg-uk-card p-6">
                   <h2 className="font-heading text-lg font-bold text-uk-heading">
-                    {ukText(g.title)} <span className="text-sm font-medium text-uk-muted">· {g.entries.length}</span>
+                    {ukText(g.title)} <span className="text-sm font-medium text-uk-muted" data-scan-skip="">· {g.entries.length}</span>
                   </h2>
                   <ul className="mt-4 flex flex-col gap-2">
                     {g.entries.map((e) => (

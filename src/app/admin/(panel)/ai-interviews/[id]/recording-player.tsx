@@ -48,25 +48,26 @@ export function RecordingVideo({ src, segment }: { src: string; segment: number 
   );
 }
 
-const clock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, "0")}`;
-
-/** Jumps the recording to where an answer starts and plays it. */
-export function PlayFromHere({ segment, ms }: { segment: number; ms: number }) {
+/**
+ * GrowthValley's "▶ 01:05" next to a question: jumps the recording to when the question was asked
+ * and plays it (hr-detail.ts seekFor works out the part and the second).
+ */
+export function PlayFromHere({ segment, seconds, label }: { segment: number; seconds: number; label: string }) {
   return (
     <button
       type="button"
-      className="inline-flex items-center gap-1 text-uk-blue hover:underline"
+      title="Play the recording from when this question was asked"
+      className="ml-2 inline-flex items-center gap-1 rounded-full bg-uk-blue/10 px-2 py-0.5 text-[11px] font-semibold normal-case tracking-normal text-uk-blue hover:bg-uk-blue/20"
       onClick={() => {
         const v = document.getElementById(videoId(segment)) as HTMLVideoElement | null;
         if (!v) return;
         v.scrollIntoView({ behavior: "smooth", block: "center" });
-        const seconds = ms / 1000;
         if (Number.isFinite(v.duration)) v.currentTime = seconds;
         else v.dataset.pendingSeek = String(seconds);
         void v.play().catch(() => {});
       }}
     >
-      <Play className="h-3 w-3" /> Play from {clock(ms)}{segment > 0 ? ` (part ${segment + 1})` : ""}
+      <Play className="h-3 w-3" aria-hidden /> {label}
     </button>
   );
 }

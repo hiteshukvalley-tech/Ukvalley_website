@@ -35,5 +35,5 @@ test("integrity flags: only the known kinds are accepted", () => {
 });
 
 test("consent: one list of texts for the portal and the server", () => {
-  assert.deepEqual(Object.keys(CONSENT_ITEMS), ["audio", "video", "transcription", "ai", "storage"]);
+  assert.deepEqual(Object.keys(CONSENT_ITEMS), ["video", "audio", "transcription", "ai", "storage", "face_check"]);
 });

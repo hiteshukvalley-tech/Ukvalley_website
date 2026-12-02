@@ -54,7 +54,7 @@ type Attachment = NonNullable<MailMessage["attachments"]>[number];
  * apps without loading anything from the website, and works even while the
  * website address is down. Falls back to the logo's web address.
  */
-async function withLogo(brand: EmailBrand): Promise<{ brand: EmailBrand; attachments: Attachment[] }> {
+export async function withLogo(brand: EmailBrand): Promise<{ brand: EmailBrand; attachments: Attachment[] }> {
   const logo = await readLogo();
   if (!logo) return { brand: { ...brand, logoUrl: `${SITE_URL}${LOGO_PATH}` }, attachments: [] };
   return {
@@ -76,7 +76,7 @@ const thanksApplicantOf = (app: Application) => {
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** One line in Admin → Careers → Email logs. */
-function log(app: Application, kind: EmailKind, e: { to: string; subject: string; status: ApplicationStatus; sentBy?: string; error?: unknown; body?: string }) {
+function log(app: Application, kind: EmailKind, e: { to: string; subject: string; status: ApplicationStatus; sentBy?: string; error?: unknown; body?: string; details?: Record<string, string> }) {
   return logEmail({
     kind,
     to: e.to,
@@ -90,13 +90,25 @@ function log(app: Application, kind: EmailKind, e: { to: string; subject: string
     ...(e.error === undefined ? {} : { error: reason(e.error) }),
     sentBy: e.sentBy ?? "",
     ...(e.body ? { body: e.body } : {}),
+    ...(e.details ? { details: e.details } : {}),
   });
 }
 
 /** What HR wrote in an email (opening message and closing), as the chat shows it. */
 const bodyOf = (e: { message: string; closing?: string }) => [e.message, e.closing].map((x) => x?.trim()).filter(Boolean).join("\n\n");
 
-function hrEmail(app: Application, adminUrl: string, brand: EmailBrand) {
+/**
+ * The notice to HR. `attached`: the resume goes with the email. `blocked`: the mail server refused
+ * it with the resume (e.g. Gmail blocks a damaged PDF), so it is sent again without, saying so
+ * (as GrowthValley).
+ */
+function hrEmail(app: Application, adminUrl: string, brand: EmailBrand, { attached = true, blocked = false }: { attached?: boolean; blocked?: boolean } = {}) {
+  const resumeName = app.resume?.name || "resume";
+  const resumeRow = attached
+    ? `${resumeName} (attached to this email)`
+    : app.resume?.fileId
+      ? `${resumeName}: ${blocked ? "the mail server would not accept this file as an attachment" : "could not be attached"}; open it in the admin panel`
+      : "Not uploaded";
   const rows: [string, string][] = [
     ["Candidate Name", app.name],
     ["Email", app.email],
@@ -111,6 +123,7 @@ function hrEmail(app: Application, adminUrl: string, brand: EmailBrand) {
     ["Heard About Us Via", app.source || "Not given"],
     ["Portfolio / LinkedIn", app.portfolio || "—"],
     ["Cover Letter", app.coverLetter || "—"],
+    ["Resume", resumeRow],
   ];
   return renderApplicantEmail({
     status: "new",
@@ -119,7 +132,7 @@ function hrEmail(app: Application, adminUrl: string, brand: EmailBrand) {
     email: {
       subject: `New application: ${app.position}, ${app.name}`,
       message: `Dear HR Team,\n\nA new job application has been received for the position of ${app.position}. Below are the candidate's details:`,
-      closing: `The candidate's resume (${app.resume.name}) is attached to this email. You can also review the application, update its status and email the candidate from the admin panel.`,
+      closing: `${attached ? `The candidate's resume (${resumeName}) is attached to this email. ` : ""}You can also review the application, update its status and email the candidate from the admin panel.`,
     },
     detailsHeading: "Candidate Details",
     rows,
@@ -147,9 +160,12 @@ export async function sendStatusEmail(
     sentBy?: string;
     /** id of the admin sending it: their own SMTP is used when they set one */
     senderId?: string;
+    /** more files, e.g. the interview's calendar invite (.ics) */
+    attachments?: Attachment[];
   }
 ) {
-  const { brand, attachments } = await withLogo(opts.brand);
+  const { brand, attachments: logo } = await withLogo(opts.brand);
+  const attachments = [...logo, ...(opts.attachments ?? [])];
   const { subject, html, text } = renderApplicantEmail({
     status: opts.status,
     applicant: applicantOf(app),
@@ -157,7 +173,7 @@ export async function sendStatusEmail(
     extras: opts.extras,
     brand,
   });
-  const entry = { to: app.email, subject, status: opts.status, sentBy: opts.sentBy, body: bodyOf(opts.email) };
+  const entry = { to: app.email, subject, status: opts.status, sentBy: opts.sentBy, body: bodyOf(opts.email), details: opts.extras };
   try {
     await sendMail(
       { to: app.email, subject, text, html, attachments, fromName: HR_NAME, ...(opts.replyTo ? { replyTo: opts.replyTo } : {}) },
@@ -189,7 +205,7 @@ export type ManualEmail = {
  */
 export async function sendManualEmail(
   input: ManualEmail,
-  opts: { app: Application | null; brand: EmailBrand; replyTo?: string; sentBy: string; senderId?: string }
+  opts: { app: Application | null; brand: EmailBrand; replyTo?: string; sentBy: string; senderId?: string; attachments?: Attachment[] }
 ) {
   const applicant = {
     id: opts.app?.id ?? "",
@@ -205,6 +221,7 @@ export async function sendManualEmail(
     brand,
     rows: [],
   });
+  const files = [...attachments, ...(opts.attachments ?? [])];
   const entry = {
     kind: "manual" as const,
     to: input.to,
@@ -219,7 +236,7 @@ export async function sendManualEmail(
   };
   try {
     await sendMail(
-      { to: input.to, subject, text, html, attachments, fromName: HR_NAME, ...(opts.replyTo ? { replyTo: opts.replyTo } : {}) },
+      { to: input.to, subject, text, html, attachments: files, fromName: HR_NAME, ...(opts.replyTo ? { replyTo: opts.replyTo } : {}) },
       { senderId: opts.senderId }
     );
   } catch (error) {
@@ -248,14 +265,21 @@ export async function sendApplicationEmails(
     await Promise.all([log(app, "application-hr", { ...hrEntry, error }), log(app, "application-thanks", { ...thanksEntry, error })]);
     return { hr: false, applicant: false };
   }
+  // The resume with its real type (PDF, DOC or DOCX). Refused because of the attachment
+  // (SMTP 552 / "blocked"): the details are sent again without it, saying so (as GrowthValley).
+  const sendHr = async () => {
+    const base = { to: opts.hrEmail, fromName: "Ukvalley Careers", replyTo: app.email };
+    try {
+      await sendMail({ ...base, ...hr, attachments: [...logo, { filename: app.resume.name, content: opts.resume, contentType: app.resume.contentType ?? "application/pdf" }] });
+    } catch (e) {
+      if (!/\b55[24]\b|blocked|attachment|virus|security issue/i.test(reason(e))) throw e;
+      const again = hrEmail(app, opts.adminUrl, brand, { attached: false, blocked: true });
+      hrEntry.subject = again.subject;
+      await sendMail({ ...base, ...again, attachments: logo });
+    }
+  };
   const [toHr, toApplicant] = await Promise.allSettled([
-    sendMail({
-      to: opts.hrEmail,
-      ...hr,
-      fromName: "Ukvalley Careers",
-      replyTo: app.email,
-      attachments: [...logo, { filename: app.resume.name, content: opts.resume, contentType: "application/pdf" }],
-    }),
+    sendHr(),
     sendMail({ to: app.email, ...thanks, attachments: logo, fromName: HR_NAME, replyTo: opts.hrEmail }),
   ]);
   for (const [label, r] of [["HR", toHr], ["applicant", toApplicant]] as const) {

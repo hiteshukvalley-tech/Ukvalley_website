@@ -16,6 +16,10 @@ const nextConfig = {
   // fades and the menu, popup and animations stay dead on mobile.
   // Private LAN ranges only; this has no effect on production builds.
   allowedDevOrigins: ["192.168.*.*", "10.*.*.*", "172.*.*.*"],
+  // Large server-only libraries loaded from node_modules at run time instead of being compiled
+  // into every route that reaches them (QA N1: slow dev compiles of /careers, /interview/…).
+  // mongodb and @aws-sdk/client-s3 are already on Next's built-in list.
+  serverExternalPackages: ["exceljs", "imapflow", "nodemailer", "mammoth"],
   // Brand files (logo, share image) in public/brand: let browsers keep them a
   // day and refresh in the background, instead of re-checking on every visit
   // (public files are served with max-age=0 by default). Build output under

@@ -5,12 +5,16 @@ import { listApplicantReplies, REPLY_WINDOW_DAYS } from "@/lib/inbox-replies";
 import { getSmtpConfig, getSmtpConfigFor } from "@/lib/smtp-settings";
 import { getProfile } from "@/lib/profiles-store";
 import { todayInIndia } from "@/lib/careers-shared";
+import { freshApplications, unreadCount } from "@/lib/admin-notifications";
+import { needsActionCounts } from "@/lib/needs-action";
+import { NEEDS_ACTION_SHORT } from "@/lib/needs-action-rules";
 
 // The admin top bar's notification bell: new job applications (last 3 days),
-// today's interviews and applicants' emails to HR (last week, read from the
-// inbox). Server-only; the bell loads it through a server action.
+// today's interviews, applicants' emails to HR (last week, read from the
+// inbox) and a daily reminder when applicants wait too long at a step (the
+// dashboard's "Needs action"). Server-only; the bell loads it through a server action.
 
-export type NotificationKind = "application" | "interview" | "reply";
+export type NotificationKind = "application" | "interview" | "reply" | "reminder";
 
 export type AdminNotification = {
   key: string;
@@ -53,18 +57,21 @@ export async function getNotifications(me: SessionUser): Promise<NotificationFee
   const [hr, own] = await Promise.all([getSmtpConfig(), me.id === ENV_USER_ID ? null : getSmtpConfigFor(me.id)]);
   // The HR mailbox, plus the user's own when they send from it (replies to their emails land there).
   const mailboxes = [hr?.config, own?.source === "user" ? own.config : undefined].filter((c) => !!c);
-  const [applications, interviews, replies, profile] = await Promise.all([
-    listApplications({ from: addDays(today, -(APPLICATION_DAYS - 1)), to: today, pageSize: MAX_ITEMS }),
+  const windowStart = addDays(today, -(APPLICATION_DAYS - 1));
+  const [applications, interviews, replies, profile, waiting] = await Promise.all([
+    listApplications({ from: windowStart, to: today, pageSize: MAX_ITEMS }),
     listInterviews({ from: today, to: today }),
     mailboxes.length ? listApplicantReplies(mailboxes) : Promise.resolve({ items: [], error: undefined }),
     getProfile(me),
+    // counts only (cheap); a failure just leaves the reminder out
+    needsActionCounts().catch(() => []),
   ]);
   const seen = profile.notificationsSeenAt?.getTime() ?? 0;
 
   type Draft = Omit<AdminNotification, "unread">;
   // Today's interviews first (in time order), then everything else, newest first.
-  // A cancelled interview isn't happening, so it isn't listed.
-  const pinned: Draft[] = interviews.items.filter((i) => !i.cancelled).map((i) => ({
+  // A cancelled interview isn't happening, nor one with a rejected applicant, so they aren't listed (as on GrowthValley).
+  const pinned: Draft[] = interviews.items.filter((i) => !i.cancelled && i.status !== "rejected").map((i) => ({
     key: `i-${i.applicationId}`,
     kind: "interview",
     title: `${i.name} · ${i.position}`,
@@ -74,6 +81,20 @@ export async function getNotifications(me: SessionUser): Promise<NotificationFee
     ...(interviewStartsAt(i) ? { startsAt: interviewStartsAt(i)! } : {}),
     href: `/admin/applications/${i.applicationId}`,
   }));
+  // Reminder (QA #5): applicants waiting too long at a step. Dated the start of today, so it
+  // is new again each day until they are moved on, and "Mark all as read" clears it for the day.
+  const waitingTotal = waiting.reduce((n, r) => n + r.count, 0);
+  if (waitingTotal > 0) {
+    pinned.push({
+      key: `w-${today}`,
+      kind: "reminder",
+      title: `${waitingTotal} ${waitingTotal === 1 ? "applicant is" : "applicants are"} waiting too long`,
+      detail: waiting.filter((r) => r.count > 0).map((r) => `${r.count} ${NEEDS_ACTION_SHORT[r.key]}`).join(" · "),
+      at: Date.parse(`${today}T00:00:00+05:30`),
+      time: "",
+      href: "/admin#needs-action-heading",
+    });
+  }
   const feed: Draft[] = [
     ...applications.items.map((a): Draft => ({
       key: `a-${a.id}`,
@@ -88,7 +109,7 @@ export async function getNotifications(me: SessionUser): Promise<NotificationFee
       key: `r-${r.id}`,
       kind: "reply",
       title: `${r.fromName || r.fromEmail} sent a message`,
-      detail: `${r.subject || "(no subject)"} · ${r.position}`,
+      detail: `${r.subject || "(no subject)"}${r.position ? ` · ${r.position}` : ""}`,
       at: r.receivedAt.getTime(),
       time: "",
       // opens the chat with this applicant in Email logs
@@ -102,7 +123,7 @@ export async function getNotifications(me: SessionUser): Promise<NotificationFee
   const items = [...pinned, ...feed].slice(0, MAX_ITEMS).map((n) => ({ ...n, unread: n.at > seen }));
   return {
     items,
-    unread: items.filter((n) => n.unread).length,
+    unread: unreadCount(items, freshApplications(seen, windowStart, applications.total, applications.items.map((a) => a.createdAt.getTime()))),
     problems: [applications.dbError, interviews.dbError, replies.error].filter((p): p is string => !!p),
     mailbox: mailboxes.length > 0,
   };

@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { envUser } from "@/lib/admin-auth";
 import { requireRole } from "@/lib/admin-session";
 import { hasDatabaseUrl } from "@/lib/db/client";
-import { countOtherActiveAdmins, createUser, deleteUser, findUser, updateUser } from "@/lib/users-store";
+import { countOtherActiveAdmins, createUser, deleteUser, findUser, findUserIdByEmail, updateUser } from "@/lib/users-store";
 import { readUserValues, validateUser, type FieldErrors, type UserValues } from "@/lib/users-validation";
 
 export type UserFormState = {
@@ -122,6 +122,24 @@ export async function updateUserAction(
     };
   }
 
+  // A changed email must not be the owner's or another user's.
+  const emailChanged = value.email !== existing.email;
+  if (emailChanged) {
+    let otherId: string | null = null;
+    try {
+      otherId = await findUserIdByEmail(value.email);
+    } catch (e) {
+      return { status: "error", message: `Could not save: ${dbMessage(e)}`, values, nonce };
+    }
+    const taken =
+      envUser()?.email === value.email
+        ? "This email is the owner account set in the environment."
+        : otherId && otherId !== id
+          ? "A user with this email already exists."
+          : "";
+    if (taken) return { status: "error", message: "Please fix the highlighted fields.", errors: { email: taken }, values, nonce };
+  }
+
   const losesAdmin = existing.role === "admin" && existing.active && (value.role !== "admin" || !value.active);
   try {
     if (losesAdmin && (await wouldLockOutAdmins(id))) {
@@ -129,7 +147,7 @@ export async function updateUserAction(
     }
     const found = await updateUser(id, {
       name: value.name, role: value.role, active: value.active, password: value.password,
-      title: value.title, access: value.access,
+      title: value.title, access: value.access, email: value.email,
     });
     if (!found) return { status: "error", message: "This user no longer exists.", values, nonce };
   } catch (e) {
@@ -138,7 +156,9 @@ export async function updateUserAction(
   refresh();
   return {
     status: "saved",
-    message: value.password
+    message: emailChanged
+      ? `User saved. They now sign in with ${value.email} and were signed out.`
+      : value.password
       ? "User saved. The password was changed and they were signed out."
       : sameAccess(existing, value)
         ? "User saved."

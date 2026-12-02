@@ -1,10 +1,10 @@
 import { getSession } from "@/lib/admin-session";
 import { canUseArea } from "@/lib/admin-access";
-import { openResume } from "@/lib/applications-store";
+import { oneExtension, openResume } from "@/lib/applications-store";
 
 export const dynamic = "force-dynamic";
 
-/** An applicant's resume (PDF). Signed-in admins only — never public. */
+/** An applicant's resume (PDF; or Word when HR uploaded one). Signed-in admins only — never public. */
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   // The proxy already gates /admin, but personal data deserves its own check.
   const session = await getSession();
@@ -20,14 +20,18 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   }
   if (!resume) return new Response("Not found", { status: 404 });
 
-  const download = new URL(request.url).searchParams.has("download");
+  // Browsers can only show PDFs; a Word resume (uploaded by HR) always downloads.
+  const pdf = resume.contentType === "application/pdf";
+  const download = !pdf || new URL(request.url).searchParams.has("download");
+  // Files saved before the clean-up may still say ".pdf.pdf".
+  const fileName = oneExtension(resume.name);
   // ASCII fallback (safe characters only, so a quote can't break the header)
   // plus the UTF-8 name (RFC 6266 / RFC 5987).
-  const ascii = resume.name.replace(/[^A-Za-z0-9 ._()-]/g, "_") || "resume.pdf";
-  const utf8 = encodeURIComponent(resume.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const ascii = fileName.replace(/[^A-Za-z0-9 ._()-]/g, "_") || "resume.pdf";
+  const utf8 = encodeURIComponent(fileName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return new Response(resume.stream, {
     headers: {
-      "Content-Type": "application/pdf",
+      "Content-Type": resume.contentType,
       "Content-Length": String(resume.size),
       "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${ascii}"; filename*=UTF-8''${utf8}`,
       "X-Content-Type-Options": "nosniff",

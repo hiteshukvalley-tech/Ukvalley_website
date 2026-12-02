@@ -6,7 +6,7 @@ import { paginate } from "@/lib/pagination";
 import { envUser } from "@/lib/admin-auth";
 import { requireRole } from "@/lib/admin-session";
 import { listUsers } from "@/lib/users-store";
-import { roleLabel } from "@/lib/users-validation";
+import { roleNameOf } from "@/lib/users-validation";
 import { ACCESS_AREAS, isHrMember } from "@/lib/admin-access";
 import { FlashToast } from "@/components/admin/toast";
 
@@ -30,7 +30,7 @@ export default async function UsersAdminPage({ searchParams }: Props) {
       <PageHeader
         title="Users"
         crumbs={[{ label: "Users" }]}
-        description="People who can sign in to this admin panel. Admins can do everything; team members (e.g. HR, Junior HR) see only the sections ticked for them."
+        description="People who can sign in to this admin panel, and which sections each one can see. Admins can do everything; HR users sign in to the HR panel at /hr; team members see only the sections ticked for them."
         action={
           <Link
             href="/admin/users/new"
@@ -85,8 +85,11 @@ export default async function UsersAdminPage({ searchParams }: Props) {
                           : "rounded-full bg-uk-surface-3 px-2 py-0.5 text-[0.7rem] font-semibold text-uk-body"
                       }
                     >
-                      {roleLabel[u.role]}
+                      {roleNameOf(u.role, u.access)}
                     </span>
+                    {u.role === "admin" && (
+                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[0.7rem] font-semibold text-emerald-700 dark:text-emerald-300">Full access</span>
+                    )}
                     {isHrMember(u.role, u.access) && (
                       <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[0.7rem] font-semibold text-sky-700 dark:text-sky-300" title="Signs in at /hr and sees only Dashboard, Careers, AI Interview and System">HR panel</span>
                     )}
@@ -97,11 +100,14 @@ export default async function UsersAdminPage({ searchParams }: Props) {
                     {me.id === u.id && <span className="text-xs text-uk-muted">(you)</span>}
                   </div>
                   <p className="mt-0.5 truncate text-xs text-uk-muted">{u.email}</p>
-                  {u.role !== "admin" && (
+                  {u.role !== "admin" && !isHrMember(u.role, u.access) && (
                     <p className="mt-0.5 truncate text-xs text-uk-muted">{accessSummary(u.access)}</p>
                   )}
                 </div>
-                <p className="shrink-0 text-xs text-uk-muted">Last sign-in: {when(u.lastLoginAt)}</p>
+                <div className="shrink-0 text-right text-xs text-uk-muted">
+                  <p>Last sign-in: {when(u.lastLoginAt)}</p>
+                  <p className="mt-0.5">Added {when(u.createdAt)}</p>
+                </div>
               </Link>
             </li>
           ))}

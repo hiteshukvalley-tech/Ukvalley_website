@@ -78,7 +78,7 @@ if (href) {
   await pickOption(admin, "#f-status", "Contacted").catch(() => {});
   await admin.evaluate(() => { const n = document.querySelector("textarea[name=note]"); if (n) n.value = ""; });
   await admin.type("textarea[name=note]", "QA note");
-  await admin.evaluate(() => document.querySelector("form[novalidate] button[type=submit]")?.click());
+  await admin.evaluate(() => document.querySelector("form[novalidate]:not([role=search]) button[type=submit]")?.click());
   await sleep(2000);
   t = await text(admin);
   check("status/note saved", /Lead updated|saved/i.test(t), t.slice(0, 120));

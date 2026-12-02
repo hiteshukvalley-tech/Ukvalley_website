@@ -113,7 +113,7 @@ export default async function SocialImpactPage() {
                             }`}
                           />
                           <div className="relative flex items-center gap-3">
-                            <span className="font-heading text-4xl font-bold leading-none text-uk-blue/20 sm:text-5xl" aria-hidden>
+                            <span className="font-heading text-4xl font-bold leading-none text-uk-blue/20 sm:text-5xl" aria-hidden data-scan-skip="">
                               {String(i + 1).padStart(2, "0")}
                             </span>
                             {g.caption && (
@@ -131,7 +131,7 @@ export default async function SocialImpactPage() {
                           ))}
                           {hasPhotos && (
                             <p className="relative mt-6 text-sm font-medium text-uk-muted">
-                              {g.photos.length === 1 ? ukText("1 photo") : `${g.photos.length} ${ukText("photos")}`}
+                              {g.photos.length === 1 ? ukText("1 photo") : <><span data-scan-skip="">{g.photos.length}</span> {ukText("photos")}</>}
                               {g.photos.length > 1 && <span className="hidden sm:inline"> · {ukText("swipe or use the arrows to browse")}</span>}
                             </p>
                           )}

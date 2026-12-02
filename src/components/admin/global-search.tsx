@@ -1,15 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Briefcase, CornerDownRight, FileText, Inbox, Layers, Loader2, Mail, Search, UserRound, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { searchAllTextAction, type SearchResult } from "@/app/admin/(panel)/texts/search-actions";
 import { searchRecordsAction } from "@/app/admin/(panel)/search-actions";
 import type { RecordResult } from "@/lib/panel-search";
-import type { Access } from "@/lib/admin-access";
+import { ACCESS_AREAS, hrPanelAllows, searchAreaAllowed, type Access } from "@/lib/admin-access";
 import type { AdminRole } from "@/lib/admin-auth";
 import { navTargets } from "./nav";
+import { confirmLeave } from "./leave-guard";
 
 type Row =
   | { type: "nav"; key: string; href: string; section: string; title: string; sub: string; icon?: LucideIcon }
@@ -23,6 +24,38 @@ const ICONS: Record<string, LucideIcon> = { applications: UserRound, leads: Inbo
 const iconFor = (r: Row): LucideIcon =>
   r.type === "nav" ? r.icon ?? CornerDownRight : r.type === "record" ? (r.section === "Email logs" ? Mail : ICONS[r.area] ?? Layers) : FileText;
 
+/** The website content lists the record search covers (panel-search.ts CONTENT, less Job openings). */
+const CONTENT_AREAS = ACCESS_AREAS.filter((a) => a.group === "Website").map((a) => a.key);
+
+const listOf = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
+
+/**
+ * What this user's search box covers, for its label and placeholder (QA N3: an HR
+ * login was told it could search leads, content and page text it cannot open).
+ * The same checks as the server's search (searchAreaAllowed, the texts action).
+ */
+export function searchScope(role: AdminRole, access: Access, hrPanel: boolean, canTexts: boolean) {
+  const may = (area: string) => searchAreaAllowed(role, access, area, hrPanel);
+  const applicants = may("applications");
+  const content = CONTENT_AREAS.some(may);
+  const label = listOf([
+    "sections",
+    ...(applicants ? ["applicants"] : []),
+    ...(may("careers") ? ["job openings"] : []),
+    ...(may("leads") ? ["leads"] : []),
+    ...(content ? ["website content"] : []),
+    ...(may("users") ? ["users"] : []),
+    ...(canTexts ? ["page text"] : []),
+  ]);
+  const people = applicants || may("leads") || may("users");
+  // Only hiring sections: the candidate search, as on GrowthValley's HR panel.
+  const placeholder =
+    applicants && !may("leads") && !content && !canTexts
+      ? "Search candidates: name, email, phone, role, UKV-ID…  ( / )"
+      : `Search ${listOf([...(people ? ["names", "emails"] : ["sections"]), ...(content ? ["content"] : []), ...(canTexts ? ["page text"] : [])])}…  ( / )`;
+  return { applicants, label: `Search ${label}`, placeholder };
+}
+
 /** Panel sections shown at most, above the records. */
 const MAX_SECTIONS = 5;
 
@@ -32,9 +65,21 @@ const MAX_SECTIONS = 5;
  * only the sections this user may open — plus every line of page text for
  * people with "Pages & text".
  */
-export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; access: Access; canTexts: boolean }) {
+export function GlobalSearch({ role, access, canTexts, hrPanel = false }: { role: AdminRole; access: Access; canTexts: boolean; hrPanel?: boolean }) {
+  // Candidate search page (as GrowthValley's /search): every matching applicant, with paging.
+  const scope = searchScope(role, access, hrPanel, canTexts);
+  const canCandidates = scope.applicants;
   const router = useRouter();
-  const [q, setQ] = useState("");
+  // While the candidate results are open, the box shows their search (as on GrowthValley); it clears when you leave them.
+  const onResults = usePathname() === "/admin/search";
+  const params = useSearchParams();
+  const urlQ = onResults ? (params.get("q") ?? "") : "";
+  const [q, setQ] = useState(urlQ);
+  const [shownQ, setShownQ] = useState(urlQ);
+  /** a hint under the box after Search with fewer than 2 characters */
+  const [hint, setHint] = useState("");
+  /** whether the highlighted row was picked with the arrow keys (else Enter opens the candidate results) */
+  const [picked, setPicked] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [textBusy, setTextBusy] = useState(false);
@@ -49,6 +94,11 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
   const seq = useRef(0);
   const warmed = useRef(false);
 
+  if (shownQ !== urlQ) {
+    setShownQ(urlQ);
+    setQ(urlQ);
+  }
+
   const term = q.trim();
   // Sections are matched here, at once: every word typed must be in the section's name or its group's.
   const words = term.toLowerCase().split(/\s+/).filter(Boolean);
@@ -56,6 +106,7 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
     term.length < 2
       ? []
       : navTargets(role, access)
+          .filter((t) => !hrPanel || hrPanelAllows(t.href))
           .filter((t) => words.every((w) => `${t.label} ${t.parent}`.toLowerCase().includes(w)))
           .slice(0, MAX_SECTIONS);
   const rows: Row[] = [
@@ -134,7 +185,27 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
 
   function go(row: Row) {
     setOpen(false);
-    router.push(row.href);
+    void confirmLeave().then((ok) => ok && router.push(row.href));
+  }
+
+  function allCandidates() {
+    setOpen(false);
+    router.push(`/admin/search?q=${encodeURIComponent(q.trim())}`);
+  }
+
+  /** Search (button or Enter): the candidate results page, as GrowthValley's top-bar search. */
+  function submit() {
+    const text = q.trim();
+    if (text.length < 2) {
+      setHint(text ? "Type at least 2 characters to search." : "Type a name, email, phone or word to search for.");
+      return;
+    }
+    setHint("");
+    void confirmLeave().then((ok) => {
+      if (!ok) return;
+      if (canCandidates) allCandidates();
+      else if (rows[active]) go(rows[active]);
+    });
   }
 
   const reset = () => {
@@ -147,6 +218,7 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
   };
   const clear = () => {
     setQ("");
+    setHint("");
     reset();
     input.current?.focus();
   };
@@ -156,8 +228,17 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
 
   return (
     <div ref={box} className="relative min-w-0 max-w-xl flex-1">
-      <label className="relative block">
-        <span className="sr-only">Search the admin panel</span>
+      <form
+        role="search"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+        className="flex items-center gap-2"
+      >
+      <label className="relative block min-w-0 flex-1">
+        <span className="sr-only">{hrPanel ? "Search the HR panel" : "Search the admin panel"}</span>
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-uk-muted" />
         <input
           ref={input}
@@ -166,12 +247,17 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
           role="combobox"
           aria-expanded={showPanel}
           aria-controls="admin-search-results"
-          aria-label="Search sections, applicants, leads, content and page text"
+          aria-describedby={hint ? "global-search-hint" : undefined}
+          aria-invalid={hint ? true : undefined}
+          aria-label={scope.label}
           autoComplete="off"
-          placeholder={canTexts ? "Search anything: names, emails, content, page text…  ( / )" : "Search names, emails, applications…  ( / )"}
+          maxLength={100}
+          placeholder={scope.placeholder}
           onChange={(e) => {
             const v = e.target.value;
             setQ(v);
+            setPicked(false);
+            if (hint) setHint("");
             setOpen(true);
             if (v.trim().length < 2) reset();
             else setBusy(true);
@@ -182,18 +268,25 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
           }}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
-              setOpen(false);
-              input.current?.blur();
+              // Esc clears the box (as on GrowthValley); a second Esc leaves it.
+              if (q) clear();
+              else {
+                setOpen(false);
+                input.current?.blur();
+              }
             } else if (e.key === "ArrowDown" && rows.length) {
               e.preventDefault();
+              setPicked(true);
               setActive((a) => Math.min(rows.length - 1, a + 1));
             } else if (e.key === "ArrowUp" && rows.length) {
               e.preventDefault();
+              setPicked(true);
               setActive((a) => Math.max(0, a - 1));
-            } else if (e.key === "Enter" && rows[active]) {
+            } else if (e.key === "Enter" && picked && showPanel && rows[active]) {
               e.preventDefault();
               go(rows[active]);
             }
+            // any other Enter submits the form: the candidate results (Search)
           }}
           className="h-10 w-full rounded-lg border border-input bg-transparent pl-9 pr-9 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 [&::-webkit-search-cancel-button]:hidden"
         />
@@ -205,6 +298,20 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
           </button>
         ) : null}
       </label>
+      <button
+        type="submit"
+        aria-label="Search"
+        className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-uk-blue px-3 text-sm font-semibold text-uk-white transition-colors hover:bg-uk-blue/90 sm:px-4"
+      >
+        <Search className="h-3.5 w-3.5 sm:hidden" />
+        <span className="hidden sm:inline">Search</span>
+      </button>
+      </form>
+      {hint && (
+        <p id="global-search-hint" role="alert" className="absolute left-0 top-full z-40 mt-1 rounded-lg border border-uk-line bg-uk-card px-3 py-1.5 text-xs text-uk-muted shadow">
+          {hint}
+        </p>
+      )}
 
       {showPanel && (
         <div
@@ -270,6 +377,15 @@ export function GlobalSearch({ role, access, canTexts }: { role: AdminRole; acce
                 {(records?.more ?? 0) + (result?.more ?? 0) > 0 ? " · more matches not listed — narrow the search" : ""}
                 {textBusy ? " · still searching page text…" : result ? ` · searched ${result.searched} pages` : ""}
               </p>
+              {canCandidates && (
+                <button
+                  type="button"
+                  onClick={allCandidates}
+                  className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-uk-blue hover:bg-uk-surface-2"
+                >
+                  <UserRound className="h-4 w-4" /> See all candidate results for “{term}”
+                </button>
+              )}
             </>
           )}
         </div>

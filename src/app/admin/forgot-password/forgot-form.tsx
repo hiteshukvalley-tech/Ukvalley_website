@@ -8,6 +8,7 @@ import { forgotPasswordAction, type ForgotState } from "./actions";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/admin/password-input";
+import { loginPath, type Panel } from "@/lib/panel-access";
 import { EMAIL_MAX, PASSWORD_HINT, PASSWORD_MAX, PASSWORD_MIN } from "@/lib/users-validation";
 
 const STEPS = { email: 1, code: 2, password: 3 } as const;
@@ -24,7 +25,7 @@ function FieldError({ id, message }: { id: string; message?: string }) {
   return <p id={id} className="text-xs text-destructive">{message}</p>;
 }
 
-export function ForgotForm() {
+export function ForgotForm({ panel = "admin" }: { panel?: Panel }) {
   const [state, action, pending] = useActionState<ForgotState, FormData>(forgotPasswordAction, { step: "email" });
   const { step, email = "", errors = {} } = state;
 
@@ -32,16 +33,16 @@ export function ForgotForm() {
     <form action={action} key={state.nonce} className="space-y-5">
       <p className="text-xs font-medium uppercase tracking-wide text-uk-muted">Step {STEPS[step]} of 3</p>
       <input type="hidden" name="step" value={step} />
+      <input type="hidden" name="panel" value={panel} />
       {step !== "email" && <input type="hidden" name="email" value={email} />}
       {step === "password" && <input type="hidden" name="token" value={state.token ?? ""} />}
 
+      {/* The "code is on its way" notice stays (it says how long the code lasts); errors hide after a while. */}
       {state.notice && (
-        <AutoDismiss watch={state}>
         <p role="status" className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300">
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
           {state.notice}
         </p>
-        </AutoDismiss>
       )}
       {state.error && (
         <AutoDismiss watch={state}>
@@ -135,7 +136,7 @@ export function ForgotForm() {
         </>
       )}
 
-      <Link href="/admin/login" className="flex items-center justify-center gap-1.5 text-sm text-uk-muted hover:text-uk-heading">
+      <Link href={loginPath(panel)} className="flex items-center justify-center gap-1.5 text-sm text-uk-muted hover:text-uk-heading">
         <ArrowLeft className="h-4 w-4" />
         Back to sign in
       </Link>

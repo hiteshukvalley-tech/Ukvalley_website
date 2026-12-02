@@ -56,7 +56,11 @@ export function validateProfile(p: Profile, today: string): Partial<Record<keyof
   if (p.name.length < 2) e.name = "Please enter your name.";
   if (p.phone && !e.phone && !PHONE.test(p.phone)) e.phone = "Enter a valid phone number (digits, spaces, + - ( ) only).";
   if (p.dateOfBirth && (!realDate(p.dateOfBirth) || p.dateOfBirth >= today)) e.dateOfBirth = "Enter a valid date in the past.";
-  if (p.dateOfJoining && !realDate(p.dateOfJoining)) e.dateOfJoining = "Enter a valid date.";
+  // From 1950 up to one year from today (as on GrowthValley's My profile).
+  const latestJoin = new Date(Date.parse(`${today}T00:00:00Z`) + 366 * 86400000).toISOString().slice(0, 10);
+  if (p.dateOfJoining && (!realDate(p.dateOfJoining) || p.dateOfJoining < "1950-01-01" || p.dateOfJoining > latestJoin)) {
+    e.dateOfJoining = "Enter a date from 1950 up to one year from today.";
+  }
   if (p.linkedin && !e.linkedin && !LINKEDIN.test(p.linkedin)) e.linkedin = "Enter a LinkedIn address starting with https://linkedin.com/ or https://www.linkedin.com/.";
   if (p.photo && !PHOTO.test(p.photo)) e.photo = "Upload the photo again.";
   return e;

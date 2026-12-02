@@ -56,10 +56,10 @@ const cachedHasAny = unstable_cache(
 async function readIndustries(): Promise<Industry[]> {
   if (!hasDatabaseUrl()) return builtInIndustries;
   try {
-    if (!(await cachedHasAny())) return builtInIndustries;
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
     // Drafts are never shown, even when every item is a draft.
-    const published = await cachedPublished();
-    return published;
+    return hasAny ? published : builtInIndustries;
   } catch {
     return builtInIndustries;
   }

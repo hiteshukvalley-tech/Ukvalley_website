@@ -8,10 +8,12 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   COVER_LETTER_MAX, CURRENT_COMPANY_MAX, EDUCATION_MAX, EMAIL_MAX, EXPERIENCE_OPTIONS, SKILLS_MAX, LOCATION_MAX, NAME_MAX, PORTFOLIO_MAX,
-  RESUME_MAX_BYTES, SOURCE_OPTIONS, SOURCE_OTHER_MAX, latestJoiningDate, readApplication, resumeError, validateApplication, type ApplyResult,
+  LONG_TEXT_MAX, NOTICE_OPTIONS, RESUME_MAX_BYTES, SALARY_TEXT_MAX, SOURCE_OPTIONS, SOURCE_OTHER_MAX, isFresher, latestJoiningDate, readApplication,
+  RESUME_ACCEPT, resumeError, validateApplication, type ApplyResult,
 } from "@/lib/applications-validation";
+import { inr, inrPer, rangeOf, rangeText, rupeesOf, salaryHint, type SalaryJob } from "@/lib/salary-fit";
 import { validatePhone } from "@/lib/contact-validation";
-import { DEFAULT_HIRING_PROCESS, todayInIndia, type HiringStep } from "@/lib/careers-shared";
+import { DEFAULT_HIRING_PROCESS, todayInIndia, type HiringStep, OPEN_APPLICATION } from "@/lib/careers-shared";
 import { T, Tx, useT } from "@/components/site/texts-context";
 import { trackEvent } from "@/lib/analytics";
 
@@ -23,7 +25,7 @@ import { trackEvent } from "@/lib/analytics";
 
 type ApplyContextValue = {
   open: (position?: string, trigger?: HTMLElement | null) => void;
-  /** False when no role is open: applications are only taken for open roles. */
+  /** False when no role is open: role buttons then email HR (open applications still open the form). */
   accepting: boolean;
   hrEmail?: string;
 };
@@ -39,9 +41,9 @@ export function ApplyButton({
   children: React.ReactNode;
 }) {
   const { open, accepting, hrEmail } = useContext(ApplyContext);
-  // No open roles: there is nothing to apply for, so the button becomes an
-  // email to HR (or disappears when no address is known).
-  if (!accepting) {
+  // No open roles: a role's button becomes an email to HR (or disappears when no
+  // address is known). An open application (no position) is always taken, as GrowthValley.
+  if (!accepting && position !== undefined) {
     return hrEmail ? <a href={`mailto:${hrEmail}`} className={className}>{children}</a> : null;
   }
   return (
@@ -54,6 +56,7 @@ export function ApplyButton({
 export function CareerApplyProvider({
   positions,
   processes = {},
+  salaries = {},
   autoOpen,
   hrEmail,
   children,
@@ -61,6 +64,8 @@ export function CareerApplyProvider({
   positions: string[];
   /** Hiring stages per role title, shown as "What happens next" after applying. */
   processes?: Record<string, HiringStep[]>;
+  /** Salary range per role title, for the expected-salary note (roles without one are left out). */
+  salaries?: Record<string, SalaryJob>;
   /** Role whose form opens straight away when the URL has ?apply (a shared job link). */
   autoOpen?: string;
   /** Where the apply buttons point when no role is open. */
@@ -71,11 +76,26 @@ export function CareerApplyProvider({
   const isOpen = position !== null;
   const opener = useRef<HTMLElement | null>(null);
 
+  const t = useT();
+  // A started application is not closed by accident (Esc, a tap outside, the close
+  // button): as GrowthValley's form, closing asks first once anything was typed or attached.
+  const dirty = useRef(false);
+  const setDirty = useCallback((v: boolean) => {
+    dirty.current = v;
+  }, []);
   const open = useCallback((p?: string, trigger?: HTMLElement | null) => {
     opener.current = trigger ?? (document.activeElement as HTMLElement | null);
+    dirty.current = false;
     setPosition(p ?? "");
   }, []);
-  const close = useCallback(() => setPosition(null), []);
+  const close = useCallback(() => {
+    dirty.current = false;
+    setPosition(null);
+  }, []);
+  const requestClose = useCallback(() => {
+    if (dirty.current && !window.confirm(t("Close the application? What you entered will be lost."))) return;
+    close();
+  }, [close, t]);
   const accepting = positions.length > 0;
 
   // A shared job link (/careers/<slug>?apply=1) opens the form for that role.
@@ -130,7 +150,7 @@ export function CareerApplyProvider({
   return (
     <ApplyContext.Provider value={{ open, accepting, hrEmail }}>
       {children}
-      <Dialog.Root open={isOpen} onOpenChange={(o) => !o && close()}>
+      <Dialog.Root open={isOpen} onOpenChange={(o) => !o && requestClose()}>
         <Dialog.Portal>
         <Dialog.Backdrop className="scoping-fade fixed inset-0 z-[90] bg-uk-heading/50 backdrop-blur-md dark:bg-[#070511]/70" />
         <Dialog.Viewport className="fixed inset-0 z-[90] flex items-center justify-center p-4 sm:p-6">
@@ -196,7 +216,7 @@ export function CareerApplyProvider({
                 </div>
 
                 <div className="p-5 sm:p-8">
-                  <ApplicationForm initialPosition={position ?? ""} positions={positions} processes={processes} onDone={close} />
+                  <ApplicationForm initialPosition={position ?? ""} positions={positions} processes={processes} salaries={salaries} onDone={close} onDirty={setDirty} />
                 </div>
                 </div>
               </div>
@@ -224,12 +244,17 @@ function ApplicationForm({
   initialPosition,
   positions,
   processes,
+  salaries,
   onDone,
+  onDirty,
 }: {
   initialPosition: string;
   positions: string[];
   processes: Record<string, HiringStep[]>;
+  salaries: Record<string, SalaryJob>;
   onDone: () => void;
+  /** Anything typed, picked or attached (the popup then asks before closing). */
+  onDirty?: (dirty: boolean) => void;
 }) {
   const t = useT();
   const [status, setStatus] = useState<"idle" | "submitting" | "sent">("idle");
@@ -251,6 +276,20 @@ function ApplicationForm({
   const firstField = useRef<HTMLInputElement>(null);
   // Bounds of the joining-date picker: today (India) to 12 months ahead.
   const [today] = useState(todayInIndia);
+  // "Experience & expectations" (as GrowthValley's form): the role picked decides
+  // the salary unit and the note; freshers skip company, salary and notice period.
+  const [pickedPosition, setPickedPosition] = useState(positions.includes(initialPosition) || initialPosition === OPEN_APPLICATION ? initialPosition : "");
+  const [pickedExperience, setPickedExperience] = useState("");
+  const [expectedSalary, setExpectedSalary] = useState("");
+  const [acceptCap, setAcceptCap] = useState(false);
+  const [summaryLength, setSummaryLength] = useState(0);
+  const [expectLength, setExpectLength] = useState(0);
+  const roleSalary = salaries[pickedPosition];
+  const range = rangeOf(roleSalary);
+  const period = range?.period ?? "year";
+  const expected = rupeesOf(expectedSalary);
+  const above = !!(range && expected && expected > range.max);
+  const fresher = isFresher(pickedExperience);
 
   useEffect(() => {
     firstField.current?.focus();
@@ -270,7 +309,7 @@ function ApplicationForm({
     const form = e.currentTarget;
     const data = new FormData(form);
     const input = readApplication(data);
-    const errs = validateApplication(input);
+    const errs = validateApplication(input, { salary: salaries[input.position] ?? null });
     const file = data.get("resume");
     const fileErr = resumeError(typeof file === "string" ? null : file);
     if (fileErr) errs.resume = fileErr;
@@ -296,6 +335,7 @@ function ApplicationForm({
       // Analytics: the role applied for, never the applicant's details.
       trackEvent("form_submit", { form_name: "career_application", form_type: "job_application", job_position: input.position });
       setSentTo({ name: input.name.split(" ")[0], email: input.email, position: input.position });
+      onDirty?.(false);
       setStatus("sent");
       return;
     }
@@ -343,6 +383,7 @@ function ApplicationForm({
                   className={`flex h-6 w-6 flex-none items-center justify-center rounded-full text-xs font-bold ${
                     i === 0 ? "bg-uk-blue text-uk-white" : "bg-uk-blue/12 text-uk-blue"
                   }`}
+                  data-scan-skip=""
                 >
                   {i + 1}
                 </span>
@@ -367,7 +408,7 @@ function ApplicationForm({
 
   const submitting = status === "submitting";
   return (
-    <form onSubmit={onSubmit} noValidate className="flex flex-col gap-5">
+    <form onSubmit={onSubmit} onInput={() => onDirty?.(true)} onChange={() => onDirty?.(true)} noValidate className="flex flex-col gap-5">
       {/* Honeypot — hidden from people; bots fill it and are ignored. */}
       <div aria-hidden className="absolute -left-[9999px] h-0 w-0 overflow-hidden">
         <label>
@@ -410,8 +451,13 @@ function ApplicationForm({
         <Field label="Position Applied For" htmlFor="apply-position" error={errors.position} required>
           {/* Only open roles can be chosen; the server checks again on submit. */}
           <select
-            id="apply-position" name="position" defaultValue={positions.includes(initialPosition) ? initialPosition : ""}
-            aria-invalid={!!errors.position || undefined} onChange={() => clearError("position")}
+            id="apply-position" name="position" defaultValue={pickedPosition}
+            aria-invalid={!!errors.position || undefined}
+            onChange={(e) => {
+              setPickedPosition(e.target.value);
+              clearError("position");
+              clearError("expectedSalary");
+            }}
             // text-base on phones: iOS zooms into fields under 16px.
             className="h-11 w-full rounded-lg border border-uk-line bg-uk-card px-3 text-base text-uk-body outline-none transition-colors focus:border-uk-blue focus-visible:ring-3 focus-visible:ring-uk-blue/25 aria-invalid:border-destructive sm:text-sm"
           >
@@ -419,12 +465,19 @@ function ApplicationForm({
             {positions.map((p) => (
               <option key={p} value={p}><Tx>{p}</Tx></option>
             ))}
+            {/* No matching role: an open application (no role, no salary range), as GrowthValley. */}
+            <option value={OPEN_APPLICATION}><T>Open application (any role)</T></option>
           </select>
         </Field>
         <Field label="Years Of Experience" htmlFor="apply-experience" error={errors.experience} required>
           <select
             id="apply-experience" name="experience" defaultValue=""
-            aria-invalid={!!errors.experience || undefined} onChange={() => clearError("experience")}
+            aria-invalid={!!errors.experience || undefined}
+            onChange={(e) => {
+              setPickedExperience(e.target.value);
+              clearError("experience");
+              clearError("noticePeriod");
+            }}
             // text-base on phones: iOS zooms into fields under 16px.
             className="h-11 w-full rounded-lg border border-uk-line bg-uk-card px-3 text-base text-uk-body outline-none transition-colors focus:border-uk-blue focus-visible:ring-3 focus-visible:ring-uk-blue/25 aria-invalid:border-destructive sm:text-sm"
           >
@@ -445,7 +498,7 @@ function ApplicationForm({
         </Field>
         <Field label="Portfolio / LinkedIn (Optional)" htmlFor="apply-portfolio" error={errors.portfolio}>
           <Input
-            id="apply-portfolio" name="portfolio" type="url" inputMode="url" placeholder={t("https://")} maxLength={PORTFOLIO_MAX}
+            id="apply-portfolio" name="portfolio" type="text" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder={t("https://")} maxLength={PORTFOLIO_MAX}
             aria-invalid={!!errors.portfolio || undefined} onInput={() => clearError("portfolio")} className="h-11 px-3.5"
           />
         </Field>
@@ -477,7 +530,7 @@ function ApplicationForm({
         )}
       </div>
 
-      <Field label="Upload Resume (PDF Only)" htmlFor="apply-resume-button" error={errors.resume} required>
+      <Field label="Upload Resume (PDF or DOCX)" htmlFor="apply-resume-button" error={errors.resume} required>
         <div
           className={`flex flex-wrap items-center gap-3 rounded-lg border border-dashed px-3.5 py-3 ${
             errors.resume ? "border-destructive" : "border-uk-line-2 bg-uk-surface-2"
@@ -486,7 +539,7 @@ function ApplicationForm({
           {/* The button below is the one control people reach (Tab, screen
               readers); the real file input stays out of the tab order. */}
           <input
-            id="apply-resume" name="resume" type="file" accept="application/pdf,.pdf" className="sr-only" tabIndex={-1} aria-hidden
+            id="apply-resume" name="resume" type="file" accept={RESUME_ACCEPT} className="sr-only" tabIndex={-1} aria-hidden
             onChange={(e) => {
               const f = e.target.files?.[0];
               setFileName(f?.name);
@@ -517,7 +570,7 @@ function ApplicationForm({
               <T>No file chosen</T>
             )}
           </span>
-          <span className="w-full text-xs text-uk-muted"><T>PDF only, up to</T> {RESUME_MAX_BYTES / 1024 / 1024} <T>MB.</T></span>
+          <span className="w-full text-xs text-uk-muted"><T>PDF (preferred) or Word .docx, up to</T> {RESUME_MAX_BYTES / 1024 / 1024} <T>MB. Old .doc files are not accepted.</T></span>
         </div>
       </Field>
 
@@ -537,14 +590,117 @@ function ApplicationForm({
         </span>
       </Field>
 
+      {/* Experience & expectations (as GrowthValley's form): helps HR match the role and offer. */}
+      <fieldset className="flex flex-col gap-4 rounded-2xl border border-uk-line bg-uk-card p-4 sm:p-5">
+        <legend className="px-1 font-heading text-sm font-bold text-uk-heading"><T>Experience &amp; expectations</T></legend>
+        <p className="-mt-1 text-xs text-uk-muted"><T>Helps us match you to the right role and offer.</T></p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {!fresher && (
+            <>
+              <Field label="Current / Last Company (Optional)" htmlFor="apply-company" error={errors.currentCompany}>
+                <Input
+                  id="apply-company" name="currentCompany" autoComplete="organization" placeholder={t("e.g. ABC Technologies Pvt Ltd")} maxLength={CURRENT_COMPANY_MAX}
+                  aria-invalid={!!errors.currentCompany || undefined} onInput={() => clearError("currentCompany")} className="h-11 px-3.5"
+                />
+              </Field>
+              <Field label="Current Salary per Year (Optional)" htmlFor="apply-current-salary" error={errors.currentSalary}>
+                <Input
+                  id="apply-current-salary" name="currentSalary" placeholder={t("e.g. ₹3,00,000")} maxLength={SALARY_TEXT_MAX}
+                  aria-invalid={!!errors.currentSalary || undefined} onInput={() => clearError("currentSalary")} className="h-11 px-3.5"
+                />
+              </Field>
+              <Field label="Notice Period" htmlFor="apply-notice" error={errors.noticePeriod} required>
+                <select
+                  id="apply-notice" name="noticePeriod" defaultValue=""
+                  aria-invalid={!!errors.noticePeriod || undefined} onChange={() => clearError("noticePeriod")}
+                  className="h-11 w-full rounded-lg border border-uk-line bg-uk-card px-3 text-base text-uk-body outline-none transition-colors focus:border-uk-blue focus-visible:ring-3 focus-visible:ring-uk-blue/25 aria-invalid:border-destructive sm:text-sm"
+                >
+                  <option value="" disabled><T>Select notice period…</T></option>
+                  {NOTICE_OPTIONS.map((x) => (
+                    <option key={x} value={x}><Tx>{x}</Tx></option>
+                  ))}
+                </select>
+              </Field>
+            </>
+          )}
+          {range && (
+            <p role="note" className="rounded-xl border border-uk-line bg-uk-surface-2 p-3 text-sm text-uk-body sm:col-span-2">
+              <T>Salary for this role:</T> <Tx>{rangeText(range)}</Tx>. <T>Please enter your expected salary per</T> <Tx>{period}</Tx>.
+            </p>
+          )}
+          <Field label={`Expected Salary per ${period === "month" ? "Month" : "Year"} (₹)`} htmlFor="apply-expected-salary" error={errors.expectedSalary} required>
+            <Input
+              // QA #57: a real number field (whole rupees), not free text; the server checks it again (rupeesOf).
+              id="apply-expected-salary" name="expectedSalary" type="number" inputMode="numeric" min={0} max={9999999999} step={1} value={expectedSalary}
+              placeholder={period === "month" ? t("e.g. 30000") : t("e.g. 400000")}
+              aria-invalid={!!errors.expectedSalary || undefined}
+              onWheel={(e) => e.currentTarget.blur()}
+              onChange={(e) => {
+                setExpectedSalary(e.target.value.replace(/\D/g, "").slice(0, 10));
+                clearError("expectedSalary");
+              }}
+              className="h-11 px-3.5"
+            />
+            {expected !== null && expected >= 1000 && (
+              <span className="text-xs text-uk-muted">
+                <Tx>{salaryHint(expected, period)}</Tx>
+                {range && !above && <span className="block text-emerald-600 dark:text-emerald-400">✓ <T>Your expectation is within the salary range for this role.</T></span>}
+              </span>
+            )}
+          </Field>
+          {above && range && expected && (
+            <div role="note" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-uk-body sm:col-span-2">
+              <p className="font-semibold text-uk-heading"><T>The maximum salary offered for this role is</T> <Tx>{inrPer(range.max, period)}</Tx>.</p>
+              <p className="mt-1">
+                <T>You expect</T> <Tx>{inrPer(expected, period)}</Tx>, <T>which is</T> <Tx>{inr(expected - range.max)}</Tx> <T>more than this role offers. If you are comfortable with a salary of up to</T> <Tx>{inrPer(range.max, period)}</Tx>, <T>tick the box below to continue your application.</T>
+              </p>
+              <label htmlFor="apply-accept-cap" className="mt-2 flex cursor-pointer items-start gap-2">
+                <input
+                  id="apply-accept-cap" name="acceptSalaryCap" type="checkbox" checked={acceptCap}
+                  onChange={(e) => {
+                    setAcceptCap(e.target.checked);
+                    clearError("expectedSalary");
+                  }}
+                  className="mt-0.5 h-4 w-4 accent-[var(--uk-blue)]"
+                />
+                <span><T>Yes, I&apos;m comfortable with a salary of up to</T> <Tx>{inrPer(range.max, period)}</Tx> <T>for this role.</T></span>
+              </label>
+              <p className="mt-2 text-xs text-uk-muted">
+                <T>Your expected salary stays on your application, so our HR team sees both. Not comfortable with this amount? You can change your expected salary above, or look at our other open roles.</T>
+              </p>
+            </div>
+          )}
+        </div>
+        <Field label="Your Experience (Optional)" htmlFor="apply-exp-summary" error={errors.experienceSummary}>
+          <Textarea
+            id="apply-exp-summary" name="experienceSummary" rows={2} maxLength={LONG_TEXT_MAX}
+            placeholder={t("What you have done: roles, projects, results, tools or skills you use.")}
+            onChange={(e) => {
+              setSummaryLength(e.target.value.length);
+              clearError("experienceSummary");
+            }}
+            data-lenis-prevent
+            className="min-h-16 resize-y px-3.5 py-3"
+          />
+          <span className="self-end text-xs tabular-nums text-uk-muted">{summaryLength}/{LONG_TEXT_MAX}</span>
+        </Field>
+        <Field label="What You Expect from This Role (Optional)" htmlFor="apply-expectations" error={errors.expectations}>
+          <Textarea
+            id="apply-expectations" name="expectations" rows={2} maxLength={LONG_TEXT_MAX}
+            placeholder={t("e.g. Learning, growth, type of work, work mode, location.")}
+            onChange={(e) => {
+              setExpectLength(e.target.value.length);
+              clearError("expectations");
+            }}
+            data-lenis-prevent
+            className="min-h-16 resize-y px-3.5 py-3"
+          />
+          <span className="self-end text-xs tabular-nums text-uk-muted">{expectLength}/{LONG_TEXT_MAX}</span>
+        </Field>
+      </fieldset>
+
       {/* Optional details for the first-round (AI) interview's questions. */}
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Current Company (Optional)" htmlFor="apply-company" error={errors.currentCompany}>
-          <Input
-            id="apply-company" name="currentCompany" autoComplete="organization" maxLength={CURRENT_COMPANY_MAX}
-            aria-invalid={!!errors.currentCompany || undefined} onInput={() => clearError("currentCompany")} className="h-11 px-3.5"
-          />
-        </Field>
         <Field label="Education (Optional)" htmlFor="apply-education" error={errors.education}>
           <Input
             id="apply-education" name="education" placeholder={t("e.g. B.E. Computer Engineering, 2024")} maxLength={EDUCATION_MAX}

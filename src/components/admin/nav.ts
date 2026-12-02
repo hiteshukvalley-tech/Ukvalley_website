@@ -2,7 +2,7 @@ import {
   LayoutDashboard, House, Settings, Wrench, Newspaper, Trophy, Boxes, Puzzle,
   Building2, /* UserPlus, */ MapPin, Users, MessageSquareQuote, Inbox, /* Image as ImageIcon, */
   ShieldCheck, DatabaseZap, Briefcase, HelpCircle, ListOrdered, Layers, Handshake,
-  FolderKanban, Landmark, FileUser, PanelTop, PanelBottom, FileText, Menu, HeartHandshake, /* Mail, */ MailCheck, UserCog, CalendarCheck, CalendarClock, UserRound, ListChecks, Recycle, Bot, BarChart3, Table2, Video, BellRing, SlidersHorizontal, KeyRound, type LucideIcon,
+  FolderKanban, Landmark, FileUser, PanelTop, PanelBottom, FileText, Menu, HeartHandshake, /* Mail, */ MailCheck, UserCog, CalendarCheck, CalendarClock, UserRound, ListChecks, Recycle, Bot, BarChart3, Table2, Video, BellRing, SlidersHorizontal, KeyRound, CalendarDays, Clock, LayoutTemplate, type LucideIcon,
 } from "lucide-react";
 import { HOME_SECTIONS } from "@/lib/home-schema";
 import { canOpenPath, type Access } from "@/lib/admin-access";
@@ -33,7 +33,14 @@ const pagesLink = (slug: string): AdminNavLink => ({ label: "Pages & text", href
  * pages for editing their text, buttons and images. What appears on every
  * page (main menu, header, footer) sits in Overview, beside the Home page.
  */
-export const adminNav: { group: string; items: AdminNavEntry[] }[] = [
+/**
+ * A sidebar group. `step` numbers the hiring stages (as GrowthValley's HR
+ * panel: 1 Job openings … 5 Candidate emails, then Hiring settings);
+ * `section` is a heading shown once above the first group that carries it.
+ */
+export type AdminNavGroup = { group: string; items: AdminNavEntry[]; step?: number; section?: string; settings?: boolean };
+
+export const adminNav: AdminNavGroup[] = [
   {
     group: "Overview",
     items: [
@@ -98,21 +105,6 @@ export const adminNav: { group: string; items: AdminNavEntry[] }[] = [
       // Our social impact page: its intro and event sections (add / edit / reorder / remove).
       // A top-level entry so it is easy to find, not hidden in the Company dropdown.
       { label: "Social impact", href: "/admin/pages/social-impact", icon: HeartHandshake },
-      // Careers sits as its own section, directly below Company.
-      {
-        label: "Careers",
-        href: "/admin/careers",
-        icon: Briefcase,
-        children: [
-          { label: "Job openings", href: "/admin/careers", icon: Briefcase },
-          { label: "Recycle openings", href: "/admin/careers/recycle", icon: Recycle },
-          { label: "Job applications", href: "/admin/applications", icon: FileUser },
-          { label: "Application status", href: "/admin/applications/status", icon: ListChecks },
-          { label: "Today's applications", href: "/admin/todays-applications", icon: CalendarCheck },
-          { label: "Daily interviews", href: "/admin/interviews", icon: CalendarClock },
-          { label: "Email logs", href: "/admin/email-logs", icon: MailCheck },
-        ],
-      },
       // Hire is hidden from the sidebar for now. The /admin/hire pages stay in
       // place; uncomment this entry (and UserPlus above) to show it again.
       // {
@@ -129,18 +121,67 @@ export const adminNav: { group: string; items: AdminNavEntry[] }[] = [
       },
     ],
   },
-  // AI Interview: its own sidebar group, as in GrowthValley's HR panel
-  // (AI dashboard first), plus Ukvalley's Notifications page.
+  // Hiring: the HR pages step by step, in the order HR works (as on
+  // GrowthValley's HR panel, lib/siteMap.js HIRING_FLOW). Only the most
+  // specific link lights up, so the AI dashboard (/admin/ai-interviews) is exact.
   {
-    group: "AI Interview",
+    group: "Job openings",
+    section: "Hiring",
+    step: 1,
     items: [
-      { label: "AI dashboard", href: "/admin/ai-interviews", icon: BarChart3, exact: true },
+      { label: "Job openings", href: "/admin/careers", icon: Briefcase },
+      { label: "Recycle openings", href: "/admin/careers/recycle", icon: Recycle },
+    ],
+  },
+  {
+    group: "Applications",
+    section: "Hiring",
+    step: 2,
+    items: [
+      { label: "Today's applications", href: "/admin/todays-applications", icon: CalendarCheck },
+      { label: "Job applications", href: "/admin/applications", icon: FileUser },
+      { label: "Application status", href: "/admin/applications/status", icon: ListChecks },
+    ],
+  },
+  {
+    group: "AI interview · Round 1",
+    section: "Hiring",
+    step: 3,
+    items: [
       { label: "AI interviews", href: "/admin/ai-interviews/schedule", icon: Bot },
-      { label: "Awaiting decision", href: "/admin/ai-interviews/inbox", icon: Inbox, badge: "ai-inbox" },
       { label: "Recordings", href: "/admin/ai-interviews/recordings", icon: Video },
       { label: "Compare AI scores", href: "/admin/ai-interviews/compare", icon: Table2 },
-      { label: "Notifications", href: "/admin/ai-interviews/notifications", icon: BellRing },
+      { label: "Awaiting decision", href: "/admin/ai-interviews/inbox", icon: Inbox, badge: "ai-inbox" },
+      { label: "AI dashboard", href: "/admin/ai-interviews", icon: BarChart3, exact: true },
+    ],
+  },
+  {
+    group: "Interviews · Round 2",
+    section: "Hiring",
+    step: 4,
+    items: [
+      { label: "Round 2 bookings", href: "/admin/bookings", icon: CalendarDays },
+      { label: "Daily interviews", href: "/admin/interviews", icon: CalendarClock },
+    ],
+  },
+  {
+    group: "Candidate emails",
+    section: "Hiring",
+    step: 5,
+    items: [
+      { label: "Email logs", href: "/admin/email-logs", icon: MailCheck },
+      // Ukvalley extra: AI interview invitations / reminders (email, WhatsApp) and their delivery.
+      { label: "AI notifications", href: "/admin/ai-interviews/notifications", icon: BellRing },
+    ],
+  },
+  {
+    group: "Hiring settings",
+    section: "Hiring",
+    settings: true,
+    items: [
       { label: "AI interview settings", href: "/admin/ai-interviews/settings", icon: SlidersHorizontal },
+      { label: "Interview templates", href: "/admin/ai-interviews/templates", icon: LayoutTemplate },
+      { label: "Round 2 booking settings", href: "/admin/booking-settings", icon: Clock },
     ],
   },
   {

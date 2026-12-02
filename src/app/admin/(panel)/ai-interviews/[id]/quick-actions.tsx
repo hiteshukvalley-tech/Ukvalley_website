@@ -19,11 +19,11 @@ export type QuickActionsProps = {
   candidateEmail: string;
   /** what applies now (worked out on the server from the interview) */
   can: { copyLink: boolean; resend: boolean; extend: boolean; grantResume: boolean; regenerate: boolean; autoSchedule: boolean };
-  resumes: number;
-  maxResumes: number;
+  /** "attempt 2 of 2": the starts used and allowed (GrowthValley's "Starts allowed") */
+  startsUsed: string;
 };
 
-export function QuickActions({ id, candidateEmail, can, resumes, maxResumes }: QuickActionsProps) {
+export function QuickActions({ id, candidateEmail, can, startsUsed }: QuickActionsProps) {
   const [pending, start] = useTransition();
   const [busy, setBusy] = useState<string>("");
   const [hours, setHours] = useState<number>(24);
@@ -87,8 +87,8 @@ export function QuickActions({ id, candidateEmail, can, resumes, maxResumes }: Q
           </button>
         )}
         {can.grantResume && (
-          <button type="button" className={btn} disabled={pending} onClick={() => tool("grant_resume")} title={`${resumes} of ${maxResumes} resumes used`}>
-            {spin("grant_resume", <RotateCcw className="h-3.5 w-3.5" />)} Allow one more resume
+          <button type="button" className={btn} disabled={pending} onClick={() => tool("grant_resume")} title={`Started: ${startsUsed}`}>
+            {spin("grant_resume", <RotateCcw className="h-3.5 w-3.5" />)} Allow one more start
           </button>
         )}
         {can.regenerate && (

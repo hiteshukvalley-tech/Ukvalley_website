@@ -68,6 +68,7 @@ function sample(over: Partial<InterviewRecord> = {}): InterviewRecord {
     hr: {
       comments: [],
       decisions: [{ kind: "shortlist", by: "hr@x", at: at(20), note: "" }],
+      current: null,
       recommendationOverride: "strongly_recommended",
       overrideReason: "great test",
     },

@@ -55,8 +55,53 @@ export const interviewStatusLabel: Record<InterviewStatus, string> = {
   cancelled: "Cancelled",
 };
 
+/**
+ * The status as HR reads it: "Withdrawn" for a cancelled interview whose candidate withdrew
+ * consent, "Replaced by retake" for one HR replaced with a retake.
+ */
+export function statusLabelOf(i: { status: InterviewStatus; withdrawnAt?: Date | string | null; retakenBy?: string | null }): string {
+  if (i.status === "cancelled" && i.withdrawnAt) return "Withdrawn";
+  if (i.status === "cancelled" && i.retakenBy) return "Replaced by retake";
+  return interviewStatusLabel[i.status];
+}
+
 export const isInterviewStatus = (v: unknown): v is InterviewStatus =>
   typeof v === "string" && (INTERVIEW_STATUSES as readonly string[]).includes(v);
+
+/**
+ * GrowthValley's status tabs on the AI interviews list (AI_STATUS_LABELS), in its order and words.
+ * Each covers some of our own statuses (statusTabOf). "Replaced by retake" is shown only when
+ * there is one (as on GrowthValley).
+ */
+export const STATUS_TABS = ["invited", "in_progress", "completed", "expired", "cancelled", "withdrawn", "retaken"] as const;
+export type StatusTab = (typeof STATUS_TABS)[number];
+export const statusTabLabel: Record<StatusTab, string> = {
+  invited: "Invited",
+  in_progress: "In progress",
+  completed: "Completed",
+  expired: "Expired",
+  cancelled: "Cancelled",
+  withdrawn: "Consent withdrawn",
+  retaken: "Replaced by retake",
+};
+/** Our statuses under each of the plain tabs (cancelled, withdrawn and retaken: statusTabOf). */
+export const STATUS_TAB_STATUSES: Record<Exclude<StatusTab, "cancelled" | "withdrawn" | "retaken">, readonly InterviewStatus[]> = {
+  // Not started yet: GrowthValley's "Invited" (an interview not sent yet waits here too).
+  invited: ["unscheduled", "scheduled", "accommodation"],
+  in_progress: ["in_progress", "interrupted"],
+  completed: ["completed"],
+  // GrowthValley's Expired includes the no-shows.
+  expired: ["expired", "missed"],
+};
+export const isStatusTab = (v: unknown): v is StatusTab => typeof v === "string" && (STATUS_TABS as readonly string[]).includes(v);
+
+/** The tab an interview is listed under. */
+export function statusTabOf(i: { status: InterviewStatus; withdrawnAt?: Date | string | null; retakenBy?: string | null }): StatusTab {
+  if (i.retakenBy) return "retaken";
+  if (i.status === "cancelled") return i.withdrawnAt ? "withdrawn" : "cancelled";
+  const hit = (Object.entries(STATUS_TAB_STATUSES) as [StatusTab, readonly InterviewStatus[]][]).find(([, list]) => list.includes(i.status));
+  return hit ? hit[0] : "invited";
+}
 
 /** Statuses where the candidate can still take the interview. */
 export const OPEN_STATUSES: readonly InterviewStatus[] = ["scheduled", "accommodation", "in_progress", "interrupted"];
@@ -66,21 +111,24 @@ export type EvaluationState = "none" | "pending" | "running" | "done" | "failed"
 export const RECOMMENDATIONS = ["strongly_recommended", "recommended", "hold", "not_recommended"] as const;
 export type Recommendation = (typeof RECOMMENDATIONS)[number];
 export const recommendationLabel: Record<Recommendation, string> = {
-  strongly_recommended: "Strongly recommended",
-  recommended: "Recommended",
-  hold: "Hold for HR review",
+  // GrowthValley's labels (strong_yes, yes, maybe, no).
+  strongly_recommended: "Strongly recommended for the next round",
+  recommended: "Recommended for the next round",
+  hold: "Borderline: review the answers",
   not_recommended: "Not recommended",
 };
 export const isRecommendation = (v: unknown): v is Recommendation =>
   typeof v === "string" && (RECOMMENDATIONS as readonly string[]).includes(v);
 
 /** What HR decides after reviewing an interview. */
-export const HR_DECISIONS = ["shortlist", "reject", "next_round", "move_stage", "reassess", "comment"] as const;
+// next_round / hold / reject are the decision (hr.current, decision.ts); shortlist is the older name of next_round.
+export const HR_DECISIONS = ["shortlist", "reject", "next_round", "hold", "move_stage", "reassess", "comment"] as const;
 export type HrDecision = (typeof HR_DECISIONS)[number];
 export const hrDecisionLabel: Record<HrDecision, string> = {
   shortlist: "Shortlist",
-  reject: "Reject",
-  next_round: "Schedule next round",
+  reject: "Not selected",
+  next_round: "Next round",
+  hold: "On hold",
   move_stage: "Move to another stage",
   reassess: "Request another assessment",
   comment: "Comment only",
@@ -93,10 +141,13 @@ export type InterviewMode = "video" | "text";
 
 // --- interview structure (sections) ------------------------------------------------
 
+/** The built-in sections (the defaults). HR can rename them, remove them and add their own (GrowthValley's editable rows). */
 export const SECTION_KEYS = ["intro", "technical", "problem_solving", "job_specific", "experience", "behavioral"] as const;
-export type SectionKey = (typeof SECTION_KEYS)[number];
+export type BuiltInSectionKey = (typeof SECTION_KEYS)[number];
+/** A built-in section key, or the key of a section HR added (assignRowKeys()). */
+export type SectionKey = string;
 
-export const sectionLabel: Record<SectionKey, string> = {
+export const sectionLabel: Record<BuiltInSectionKey, string> = {
   intro: "Introduction & communication",
   technical: "Technical knowledge",
   problem_solving: "Practical problem solving",
@@ -105,6 +156,7 @@ export const sectionLabel: Record<SectionKey, string> = {
   behavioral: "Behavioural assessment",
 };
 
+/** Weight (%) per section key, in the order of the rows. */
 export type SectionWeights = Record<SectionKey, number>;
 
 export const DEFAULT_SECTION_WEIGHTS: SectionWeights = {
@@ -118,10 +170,13 @@ export const DEFAULT_SECTION_WEIGHTS: SectionWeights = {
 
 // --- evaluation rubric ---------------------------------------------------------------
 
+/** The built-in scoring areas (the defaults); HR can rename, remove and add rows as for the sections. */
 export const CRITERIA_KEYS = ["technical", "problem_solving", "communication", "job_knowledge", "practical_experience", "behavioral"] as const;
-export type CriterionKey = (typeof CRITERIA_KEYS)[number];
+export type BuiltInCriterionKey = (typeof CRITERIA_KEYS)[number];
+/** A built-in scoring area, or one HR added. */
+export type CriterionKey = string;
 
-export const criterionLabel: Record<CriterionKey, string> = {
+export const criterionLabel: Record<BuiltInCriterionKey, string> = {
   technical: "Technical knowledge",
   problem_solving: "Problem-solving skills",
   communication: "Communication",
@@ -140,6 +195,124 @@ export const DEFAULT_CRITERIA_WEIGHTS: CriteriaWeights = {
   practical_experience: 10,
   behavioral: 10,
 };
+
+// --- editable rows (GrowthValley's "Interview sections" and "Scoring") ------------------------
+
+/** One row of "Interview sections" or "Scoring": a name and a weight (%); all rows add up to 100. */
+export type WeightRow = { key: string; label: string; weight: number };
+export const WEIGHT_ROWS_MAX = 10;
+export const WEIGHT_ROW_LABEL_MAX = 80;
+const ROW_KEY = /^[a-z][a-z0-9_]{0,39}$/;
+
+/** A key made from a row's name ("Sales pitch" → sales_pitch). */
+export const rowKeyOf = (label: string) =>
+  String(label ?? "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^[^a-z]+|_+$/g, "")
+    .slice(0, 36)
+    .replace(/_+$/, "") || "row";
+
+/**
+ * The keys for a list of rows: a row keeps its key when it is a valid one not used by an earlier
+ * row (built-in rows keep theirs when renamed); a new row (empty key) gets one from its name,
+ * made unique with _2, _3… Pure: the form and the server use it alike.
+ */
+export function assignRowKeys(rows: readonly { key?: string | null; label: string }[]): string[] {
+  const taken = new Set<string>();
+  const kept = rows.map((r) => {
+    const k = String(r.key ?? "");
+    if (ROW_KEY.test(k) && !taken.has(k)) {
+      taken.add(k);
+      return k;
+    }
+    return "";
+  });
+  return kept.map((k, i) => {
+    if (k) return k;
+    const base = rowKeyOf(rows[i].label);
+    let key = base;
+    for (let n = 2; taken.has(key); n++) key = `${base}_${n}`;
+    taken.add(key);
+    return key;
+  });
+}
+
+/** Weights by key, in row order (what sectionWeights / criteriaWeights hold). */
+export const weightsOfRows = (rows: readonly WeightRow[]): Record<string, number> => Object.fromEntries(rows.map((r) => [r.key, r.weight]));
+
+/** "sales_pitch" → "Sales pitch" (a row saved without its name). */
+const nameFromKey = (key: string) => {
+  const t = key.replace(/_/g, " ").trim();
+  return t ? t[0].toUpperCase() + t.slice(1) : key;
+};
+
+function rowsOf(rows: unknown, weights: Record<string, number> | undefined, defaults: Record<string, number>, labels: Record<string, string>): WeightRow[] {
+  const w = weights && typeof weights === "object" && Object.keys(weights).length ? weights : defaults;
+  const list = Array.isArray(rows) ? (rows as WeightRow[]).filter((r) => r && typeof r.key === "string" && r.key) : [];
+  // The rows carry the names; the weights decide. Rows that no longer match the weights (an older job
+  // override or template that only has weights, set over newer rows) are rebuilt from the weights.
+  const keys = Object.keys(w);
+  const same = list.length === keys.length && list.every((r) => Object.hasOwn(w, r.key) && Number(w[r.key]) === Number(r.weight));
+  if (same) return list.map((r) => ({ key: r.key, label: String(r.label || labels[r.key] || nameFromKey(r.key)), weight: Number(r.weight) || 0 }));
+  return keys.map((key) => ({ key, label: labels[key] ?? nameFromKey(key), weight: Number(w[key]) || 0 }));
+}
+
+/**
+ * "Interview sections" as rows. Settings saved before the rows existed (fixed weights per built-in
+ * section) become one row per section with its built-in name.
+ */
+export const sectionRowsOf = (cfg: { sectionRows?: WeightRow[]; sectionWeights?: SectionWeights } | null | undefined): WeightRow[] =>
+  rowsOf(cfg?.sectionRows, cfg?.sectionWeights, DEFAULT_SECTION_WEIGHTS, sectionLabel);
+
+/** "Scoring" as rows (older settings: the built-in areas with their weights). */
+export const criteriaRowsOf = (cfg: { criteriaRows?: WeightRow[]; criteriaWeights?: CriteriaWeights } | null | undefined): WeightRow[] =>
+  rowsOf(cfg?.criteriaRows, cfg?.criteriaWeights, DEFAULT_CRITERIA_WEIGHTS, criterionLabel);
+
+/**
+ * The scoring areas of several interviews together, for a table or an export: every area once,
+ * in the order first seen, named as in the first interview that has it.
+ */
+export function criteriaColumnsOf(configs: readonly ({ criteriaRows?: WeightRow[]; criteriaWeights?: CriteriaWeights } | null | undefined)[]): { key: string; label: string }[] {
+  const out = new Map<string, string>();
+  for (const c of configs.length ? configs : [null]) for (const r of criteriaRowsOf(c)) if (!out.has(r.key)) out.set(r.key, r.label);
+  return [...out].map(([key, label]) => ({ key, label }));
+}
+
+/** A section's name: from the interview's rows, else the built-in name, else made from the key. */
+export function sectionNameOf(key: string | null | undefined, cfg?: { sectionRows?: WeightRow[]; sectionWeights?: SectionWeights } | null): string {
+  const k = String(key ?? "");
+  const row = cfg ? sectionRowsOf(cfg).find((r) => r.key === k) : undefined;
+  return row?.label || (sectionLabel as Record<string, string>)[k] || nameFromKey(k);
+}
+
+/** A scoring area's name (as sectionNameOf). */
+export function criterionNameOf(key: string | null | undefined, cfg?: { criteriaRows?: WeightRow[]; criteriaWeights?: CriteriaWeights } | null): string {
+  const k = String(key ?? "");
+  const row = cfg ? criteriaRowsOf(cfg).find((r) => r.key === k) : undefined;
+  return row?.label || (criterionLabel as Record<string, string>)[k] || nameFromKey(k);
+}
+
+/**
+ * Checks rows from the form (GrowthValley's rules): 1 to 10 rows, each with a name, whole weights
+ * 0–100 adding up to 100, no name twice. Returns the rows with their keys, and the problem if any.
+ */
+export function cleanWeightRows(raw: unknown, what: string): { rows: WeightRow[]; error?: string } {
+  const list = (Array.isArray(raw) ? raw : []).filter((r) => r && typeof r === "object") as { key?: unknown; label?: unknown; weight?: unknown }[];
+  const rows0 = list.map((r) => ({ key: typeof r.key === "string" ? r.key : "", label: String(r.label ?? "").trim().replace(/\s+/g, " ").slice(0, WEIGHT_ROW_LABEL_MAX), weight: Number(r.weight) }));
+  const keys = assignRowKeys(rows0);
+  const rows = rows0.map((r, i) => ({ key: keys[i], label: r.label, weight: Number.isFinite(r.weight) ? r.weight : 0 }));
+  if (!rows.length) return { rows, error: `${what}: add at least one row.` };
+  if (rows.length > WEIGHT_ROWS_MAX) return { rows: rows.slice(0, WEIGHT_ROWS_MAX), error: `${what}: up to ${WEIGHT_ROWS_MAX} rows.` };
+  if (rows.some((r) => !r.label)) return { rows, error: `${what}: every row needs a name.` };
+  const names = rows.map((r) => r.label.toLowerCase());
+  if (new Set(names).size !== names.length) return { rows, error: `${what}: each name only once.` };
+  if (rows.some((r) => !Number.isInteger(r.weight) || r.weight < 0 || r.weight > 100)) return { rows, error: `${what}: each weight must be a whole number from 0 to 100.` };
+  const sum = rows.reduce((t, r) => t + r.weight, 0);
+  if (sum !== 100) return { rows, error: `${what} must add up to 100% (now ${sum}%).` };
+  return { rows };
+}
 
 export type Difficulty = "easy" | "medium" | "hard";
 export const DIFFICULTIES: readonly Difficulty[] = ["easy", "medium", "hard"];
@@ -233,8 +406,14 @@ export type AiInterviewSettings = {
   questionCount: number;
   /** follow-up questions the AI may add, in total */
   maxFollowUps: number;
+  /** weight per section key, in row order (kept in step with sectionRows) */
   sectionWeights: SectionWeights;
+  /** weight per scoring area key (kept in step with criteriaRows) */
   criteriaWeights: CriteriaWeights;
+  /** "Interview sections" rows with their names (GrowthValley); missing in older settings: sectionRowsOf() */
+  sectionRows?: WeightRow[];
+  /** "Scoring" rows with their names; missing in older settings: criteriaRowsOf() */
+  criteriaRows?: WeightRow[];
   passingScore: number;
   fresher: QuestionTemplate;
   experienced: QuestionTemplate;
@@ -254,7 +433,9 @@ export type AiInterviewSettings = {
   mcqWeight: number;
   /** BCP-47 tag for speech recognition and the AI voice, e.g. en-IN */
   language: string;
-  /** how many times a candidate may resume after an interruption */
+  /** GrowthValley's "Starts allowed" (1–3, counting the first start): see starts.ts */
+  maxStarts: number;
+  /** the older setting, kept as maxStarts - 1 for code that still reads it (starts.ts migrates it) */
   maxResumes: number;
   /** how many times a candidate may pick another time themselves from the interview page (0 = never) */
   candidateReschedules: number;
@@ -265,7 +446,81 @@ export type AiInterviewSettings = {
   reminders: ReminderOffset[];
   /** email the HR inbox when an evaluation is ready */
   notifyHrOnEvaluation: boolean;
+  /** a short practice question on the interview page before Start (in the browser only: nothing saved or scored) */
+  practiceEnabled: boolean;
+  /** count faces in the camera during the interview (warnings for HR only), where the browser can */
+  faceCheck: boolean;
+  /** end the interview `durationMinutes + graceMinutes` after the candidate first started it */
+  hardTimeLimit: boolean;
+  graceMinutes: number;
+  /** one summary email a day to the HR inbox, at this hour (India time) */
+  digestEnabled: boolean;
+  digestHour: number;
+  /** applied once when an AI score is ready; never rejects anyone */
+  automation: AutomationRules;
+  /**
+   * GrowthValley's "Match question difficulty to the expected salary": for a
+   * job with a salary range, an expectation in the top third of the range (or
+   * above it) gets questions one level harder, the bottom third one level
+   * easier. Read by the question planner (difficultyForSalary() in salary-difficulty.ts).
+   */
+  salaryDifficulty?: boolean;
+  /** "AI voice in the recording": the questions are spoken by Deepgram and recorded (off: the browser's voice) */
+  aiVoice?: boolean;
+  /** the "We received your interview" email (template "completed") when a candidate completes it */
+  candidateCompletionEmail?: boolean;
+  /** the company time zone (IANA), for deadlines, emails and the digest hour; shown in Settings with "Now there" */
+  timeZone?: string;
+  /** "Extra days a candidate may add" (GrowthValley's selfExtendDays): "I need more time" moves the deadline once by this many days; 0 = off */
+  selfExtendDays?: number;
+  /** the AI interviewer's Deepgram voice for English and Hinglish ("" = the server's DEEPGRAM_VOICE_MODEL, else aura-2-thalia-en; "off" = the browser's voice) */
+  voiceModel?: string;
+  /** the Deepgram voice for Hindi ("" = DEEPGRAM_VOICE_MODEL_HI, else the browser's Hindi voice) */
+  voiceModelHi?: string;
+  /**
+   * GrowthValley's reminders.hoursBefore: for an interview sent with "Days to complete", reminders
+   * this many hours before the deadline (whole hours 1–168, each sent once, only while not started).
+   */
+  reminderHoursBeforeDeadline?: number[];
+  /** GrowthValley's reminders.continueReminder: one "Continue your interview" email to a candidate who started and stopped */
+  continueReminder?: boolean;
+  /** GrowthValley's reminders.inactiveMinutes: minutes without activity before that email (15–1440) */
+  inactiveMinutes?: number;
 };
+
+/**
+ * What happens on its own when an evaluation is ready (GrowthValley's
+ * "Questions and automation"): shortlist at or above a score, and mark
+ * "Needs review" below one. Off by default; HR can always change the outcome.
+ */
+export type AutomationRules = {
+  shortlistOn: boolean; shortlistScore: number; reviewOn: boolean; reviewScore: number;
+  /** "Notify HR immediately": at or above this score the HR email starts with "PRIORITY: " (GrowthValley's priority rule) */
+  priorityOn: boolean; priorityScore: number;
+};
+export const DEFAULT_AUTOMATION: AutomationRules = { shortlistOn: false, shortlistScore: 80, reviewOn: false, reviewScore: 50, priorityOn: false, priorityScore: 85 };
+
+/**
+ * What the automation rules do with a new overall score (pure). Too few answers to judge
+ * (`insufficient`): never shortlisted or priority, and "Needs review" when that rule is on.
+ */
+export function automationOutcome(rules: AutomationRules, overall: number, opts: { insufficient?: boolean } = {}): { shortlist: boolean; needsReview: boolean; priority: boolean } {
+  const ok = Number.isFinite(overall) && !opts.insufficient;
+  return {
+    shortlist: ok && rules.shortlistOn && overall >= rules.shortlistScore,
+    needsReview: Boolean(rules.reviewOn && (opts.insufficient || (Number.isFinite(overall) && overall < rules.reviewScore))),
+    priority: ok && rules.priorityOn === true && overall >= (rules.priorityScore ?? 85),
+  };
+}
+
+/** When a hard time limit ends an interview that started at `startedAt`, or null without one. */
+export function timeLimitEndsAt(
+  s: Pick<AiInterviewSettings, "hardTimeLimit" | "graceMinutes" | "durationMinutes">,
+  startedAt: Date | null | undefined
+): Date | null {
+  if (!s.hardTimeLimit || !startedAt) return null;
+  return new Date(new Date(startedAt).getTime() + (s.durationMinutes + Math.max(0, s.graceMinutes ?? 0)) * 60_000);
+}
 
 export const DEFAULT_SETTINGS: AiInterviewSettings = {
   enabled: false,
@@ -295,13 +550,31 @@ export const DEFAULT_SETTINGS: AiInterviewSettings = {
   mcqMinutes: 5,
   mcqWeight: 0,
   language: "en-IN",
-  maxResumes: 3,
+  maxStarts: 2,
+  maxResumes: 1,
   candidateReschedules: 1,
   recordVideo: true,
   retentionDays: 180,
   channels: { email: true, whatsapp: false, calendar: true },
   reminders: [1440, 60, 15, 0],
   notifyHrOnEvaluation: true,
+  practiceEnabled: true,
+  faceCheck: true,
+  hardTimeLimit: false,
+  graceMinutes: 5,
+  digestEnabled: true,
+  digestHour: 9,
+  automation: DEFAULT_AUTOMATION,
+  salaryDifficulty: true,
+  aiVoice: true,
+  candidateCompletionEmail: true,
+  timeZone: "Asia/Kolkata",
+  selfExtendDays: 2,
+  voiceModel: "",
+  voiceModelHi: "",
+  reminderHoursBeforeDeadline: [24, 1],
+  continueReminder: true,
+  inactiveMinutes: 30,
 };
 
 /** Interview settings a single job opening may change. */
@@ -313,6 +586,8 @@ export type JobOverride = Partial<
     | "maxFollowUps"
     | "sectionWeights"
     | "criteriaWeights"
+    | "sectionRows"
+    | "criteriaRows"
     | "passingScore"
     | "fresher"
     | "experienced"
@@ -323,6 +598,13 @@ export type JobOverride = Partial<
     | "mcqMinutes"
     | "mcqWeight"
     | "language"
+    | "selfExtendDays"
+    | "reminderHoursBeforeDeadline"
+    | "continueReminder"
+    | "inactiveMinutes"
+    // GrowthValley's "Starts allowed" per job and in templates (maxResumes follows it: starts.ts)
+    | "maxStarts"
+    | "maxResumes"
   >
 > & { enabled?: boolean };
 
@@ -338,8 +620,9 @@ export function effectiveSettings(global: AiInterviewSettings, override?: JobOve
 
 /** How many questions each section gets: proportional to its weight, at least one for any weighted section. */
 export function allocateQuestions(total: number, weights: SectionWeights): Record<SectionKey, number> {
-  const out = Object.fromEntries(SECTION_KEYS.map((k) => [k, 0])) as Record<SectionKey, number>;
-  const active = SECTION_KEYS.filter((k) => weights[k] > 0);
+  const keys = Object.keys(weights);
+  const out = Object.fromEntries(keys.map((k) => [k, 0])) as Record<SectionKey, number>;
+  const active = keys.filter((k) => weights[k] > 0);
   if (!active.length || total <= 0) return out;
   const n = Math.max(total, active.length);
   const sum = active.reduce((s, k) => s + weights[k], 0);
@@ -370,7 +653,7 @@ export function overallScore(
 ): number {
   let total = 0;
   let weight = 0;
-  for (const k of CRITERIA_KEYS) {
+  for (const k of Object.keys(weights)) {
     const w = weights[k] ?? 0;
     const s = scores[k];
     if (w > 0 && typeof s === "number" && Number.isFinite(s)) {
@@ -400,28 +683,75 @@ export const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.ma
 
 // --- scheduling -----------------------------------------------------------------------
 
-const IST_OFFSET_MIN = 330;
+/** The company time zone (Settings → timeZone), India time when unset or unknown. */
+export const companyZone = (s?: { timeZone?: string } | null) => safeTimeZone(s?.timeZone);
 
-/** 11:59 pm India time, `days` calendar days after `from` (the last day a right-away link is open). */
-export function endOfDayAfter(from: Date, days: number): Date {
-  const ist = new Date(from.getTime() + IST_OFFSET_MIN * 60_000);
-  const end = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + Math.max(0, Math.floor(days)), 23, 59, 0);
-  return new Date(end - IST_OFFSET_MIN * 60_000);
+/** Minutes `timeZone` is ahead of UTC at the instant `at` (DST aware). */
+export function zoneOffsetMinutes(timeZone: string, at: Date): number {
+  const tz = safeTimeZone(timeZone);
+  if (tz === "Asia/Kolkata" || tz === "Asia/Calcutta") return 330;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(at);
+  const g = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  const wall = Date.UTC(g("year"), g("month") - 1, g("day"), g("hour") % 24, g("minute"), g("second"));
+  return Math.round((wall - Math.floor(at.getTime() / 1000) * 1000) / 60_000);
+}
+
+/** The zone's wall clock at `d`, as a Date whose getUTC* fields read that wall clock. */
+export const toZoneWall = (d: Date, timeZone: string) => new Date(d.getTime() + zoneOffsetMinutes(timeZone, d) * 60_000);
+
+/** The real instant of a wall-clock time (a Date whose getUTC* fields are the wall clock) in `timeZone`. */
+export function fromZoneWall(wall: Date, timeZone: string): Date {
+  const w = wall.getTime();
+  let t = w - zoneOffsetMinutes(timeZone, new Date(w)) * 60_000;
+  t = w - zoneOffsetMinutes(timeZone, new Date(t)) * 60_000;
+  return new Date(t);
+}
+
+/** "2026-11-30" in the zone. */
+export const zoneDay = (d: Date, timeZone: string) => toZoneWall(d, timeZone).toISOString().slice(0, 10);
+/** The hour (0–23) in the zone. */
+export const zoneHour = (d: Date, timeZone: string) => toZoneWall(d, timeZone).getUTCHours();
+
+/** "YYYY-MM-DD" → 11:59 pm that day in the zone, or null. */
+export function endOfZoneDay(day: string, timeZone = "Asia/Kolkata"): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.trim());
+  if (!m) return null;
+  const wall = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 23, 59, 0));
+  if (wall.toISOString().slice(0, 10) !== day.trim()) return null;
+  return fromZoneWall(wall, timeZone);
+}
+
+/** "2026-11-24T11:00" (a datetime-local value, no zone) read as wall-clock time in the zone, or null. */
+export function parseZoneLocal(v: string, timeZone = "Asia/Kolkata"): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(v.trim());
+  if (!m) return null;
+  const wall = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 0));
+  return Number.isNaN(wall.getTime()) ? null : fromZoneWall(wall, timeZone);
+}
+
+/** 11:59 pm in the company zone (India time by default), `days` calendar days after `from` (the last day a right-away link is open). */
+export function endOfDayAfter(from: Date, days: number, timeZone = "Asia/Kolkata"): Date {
+  const w = toZoneWall(from, timeZone);
+  const end = Date.UTC(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate() + Math.max(0, Math.floor(days)), 23, 59, 0);
+  return fromZoneWall(new Date(end), timeZone);
 }
 
 /**
  * The first working slot at or after `from + delayHours`: a :00 or :30 start
- * within working hours (India time), leaving room for the interview, skipping
- * Sundays when asked. India has no daylight saving, so a fixed offset is exact.
+ * within working hours (company time zone, India time by default), leaving room
+ * for the interview, skipping Sundays when asked.
  */
 export function nextWorkingSlot(
   from: Date,
-  opts: { delayHours: number; startHour: number; endHour: number; skipSundays: boolean; durationMinutes: number }
+  opts: { delayHours: number; startHour: number; endHour: number; skipSundays: boolean; durationMinutes: number; timeZone?: string }
 ): Date {
+  const tz = safeTimeZone(opts.timeZone);
   const startHour = clamp(Math.floor(opts.startHour), 0, 23);
   const endHour = clamp(Math.floor(opts.endHour), startHour + 1, 24);
-  // Work in "India wall-clock as UTC" so getUTC* reads India time.
-  let t = new Date(from.getTime() + opts.delayHours * 3600_000 + IST_OFFSET_MIN * 60_000);
+  // Work in "zone wall-clock as UTC" so getUTC* reads the zone's time.
+  let t = toZoneWall(new Date(from.getTime() + opts.delayHours * 3600_000), tz);
   // Round up to the next half hour.
   const mins = t.getUTCMinutes();
   t.setUTCSeconds(0, 0);
@@ -438,7 +768,7 @@ export function nextWorkingSlot(
     // Next day at the start hour.
     t = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + 1, startHour, 0, 0));
   }
-  return new Date(t.getTime() - IST_OFFSET_MIN * 60_000);
+  return fromZoneWall(t, tz);
 }
 
 /** A valid IANA time zone, else the fallback. */
@@ -471,6 +801,48 @@ export function formatInZone(d: Date, timeZone: string): string {
   return `${text} (${tz === "Asia/Kolkata" ? "IST" : name})`;
 }
 
+// --- deadline reminders ("Days to complete", GrowthValley's reminders) --------------------------------
+
+export const DEADLINE_REMINDER_MAX_HOURS = 168;
+export const DEFAULT_DEADLINE_REMINDER_HOURS = [24, 1] as const;
+export const DEFAULT_INACTIVE_MINUTES = 30;
+
+/** Reminder offsets (hours before the deadline): whole numbers 1–168, largest first, no repeats (GrowthValley's reminderOffsets). */
+export function deadlineReminderHours(list?: readonly unknown[] | null): number[] {
+  const src = Array.isArray(list) ? list : DEFAULT_DEADLINE_REMINDER_HOURS;
+  return [...new Set(src.map(Number).filter((h) => Number.isInteger(h) && h >= 1 && h <= DEADLINE_REMINDER_MAX_HOURS))].sort((a, b) => b - a);
+}
+
+/** "24, 1" (Settings field) → [24, 1], or an error text. Empty = no reminders. */
+/** GrowthValley's limit (MAX_REMINDERS). */
+export const DEADLINE_REMINDERS_MAX = 5;
+
+export function parseDeadlineReminderHours(raw: string): { value: number[]; error?: string } {
+  const parts = raw.split(/[\s,;]+/).map((p) => p.trim()).filter(Boolean);
+  const bad = parts.filter((p) => !/^\d+$/.test(p) || +p < 1 || +p > DEADLINE_REMINDER_MAX_HOURS);
+  const error = `Choose up to ${DEADLINE_REMINDERS_MAX} reminder times, each a whole number of hours from 1 to ${DEADLINE_REMINDER_MAX_HOURS} before the deadline.`;
+  if (bad.length) return { value: deadlineReminderHours(parts.filter((p) => !bad.includes(p))).slice(0, DEADLINE_REMINDERS_MAX), error };
+  if (new Set(parts.map(Number)).size > DEADLINE_REMINDERS_MAX) return { value: deadlineReminderHours(parts).slice(0, DEADLINE_REMINDERS_MAX), error };
+  return { value: deadlineReminderHours(parts) };
+}
+
+/**
+ * Whether the reminder `hours` before the deadline makes sense (GrowthValley's dueReminder `send`):
+ * the invitation must have come at least max(1.25 × h, h + 2) hours before the deadline (24 h → 30 h, 1 h → 3 h).
+ */
+export function deadlineReminderSendable(hours: number, invitedAt: Date, deadline: Date): boolean {
+  return deadline.getTime() - invitedAt.getTime() >= Math.max(hours * 1.25, hours + 2) * 3600_000;
+}
+
+/** "24 hours", "1 hour", "2 days", "36 hours" (GrowthValley's hoursText). */
+export const hoursBeforeText = (h: number) => (h === 1 ? "1 hour" : h % 24 === 0 ? (h === 24 ? "24 hours" : `${h / 24} days`) : `${h} hours`);
+
+/** The inactivity limit before "Continue your interview": 15–1440 minutes, default 30. */
+export const inactiveMinutesOf = (s?: { inactiveMinutes?: number } | null) => {
+  const m = Number(s?.inactiveMinutes);
+  return Number.isInteger(m) && m >= 15 && m <= 1440 ? m : DEFAULT_INACTIVE_MINUTES;
+};
+
 /** When a reminder at `offset` minutes before `startsAt` is due. */
 export const reminderDueAt = (startsAt: Date, offset: ReminderOffset) => new Date(startsAt.getTime() - offset * 60_000);
 
@@ -480,20 +852,40 @@ export const reminderDueAt = (startsAt: Date, offset: ReminderOffset) => new Dat
 // and never sent to the AI evaluator (only technical problems are, so they don't
 // count against the answers).
 export type CheatFlagKind =
-  | "tab_hidden" | "window_blur" | "fullscreen_exit" | "camera_lost" | "mic_lost" | "paste" | "resumed"
-  | "multiple_faces" | "no_face" | "offline";
+  | "tab_hidden" | "window_blur" | "focus_lost" | "fullscreen_exit" | "camera_lost" | "mic_lost" | "paste" | "copy" | "text_inserted"
+  | "second_screen" | "answer_rewritten" | "resumed" | "reconnected" | "multiple_faces" | "no_face" | "looking_away" | "reading_pattern"
+  | "face_check_off" | "ai_voice_browser" | "offline";
+// The same texts as GrowthValley (models/AiInterview.js FLAG_KINDS); window_blur, resumed and offline are Ukvalley's own.
 export const cheatFlagLabel: Record<CheatFlagKind, string> = {
-  tab_hidden: "Switched tab or minimised the window",
+  tab_hidden: "Switched to another tab or window",
   window_blur: "Left the interview window",
-  fullscreen_exit: "Left full screen",
-  camera_lost: "Camera stopped or permission revoked",
-  mic_lost: "Microphone stopped or permission revoked",
-  paste: "Pasted text into an answer",
+  focus_lost: "Left the interview window",
+  fullscreen_exit: "Left full screen during the interview",
+  camera_lost: "Camera turned off or disconnected",
+  mic_lost: "Microphone turned off or disconnected",
+  paste: "Pasted (or tried to paste) text into an answer",
+  copy: "Tried to copy the question or test text",
+  text_inserted: "A large block of text appeared at once (not typed or spoken)",
+  second_screen: "A second screen was connected",
+  answer_rewritten: "Answer typed instead of spoken, or rewritten after speaking",
   resumed: "Resumed after an interruption",
-  multiple_faces: "More than one face in the camera (browser face detection)",
-  no_face: "No face in the camera for a while (browser face detection)",
+  reconnected: "Reopened the interview (connection lost or page reloaded)",
+  multiple_faces: "More than one face in the camera",
+  no_face: "No face in the camera",
+  looking_away: "Looked away from the screen for a long time",
+  reading_pattern: "Eye movements looked like reading (check the recording)",
+  face_check_off: "Face check could not run in this browser (no face warnings for this part)",
+  ai_voice_browser: "AI voice played by the browser: the questions are not in the recording here",
   offline: "Lost the internet connection",
 };
+/** Flags the candidate's page may send (the server adds "resumed" and "answer_rewritten" itself). */
+export const CLIENT_FLAG_KINDS: readonly CheatFlagKind[] = [
+  "tab_hidden", "window_blur", "focus_lost", "fullscreen_exit", "camera_lost", "mic_lost", "paste", "copy", "text_inserted", "second_screen",
+  "reconnected", "multiple_faces", "no_face", "looking_away", "reading_pattern", "face_check_off", "ai_voice_browser", "offline",
+];
+/** At most this many flags per interview; flags arriving up to FLAG_LATE_MS after completion are still kept. */
+export const FLAGS_MAX = 300;
+export const FLAG_LATE_MS = 2 * 60_000;
 export const isCheatFlag = (v: unknown): v is CheatFlagKind => typeof v === "string" && Object.hasOwn(cheatFlagLabel, v);
 
 /** The question the portal shows (never carries scoring hints). */
@@ -516,16 +908,52 @@ export const HR_COMMENT_MAX = 3000;
 
 // --- consent --------------------------------------------------------------------------------
 
-export const CONSENT_VERSION = "2026-11";
-/** What the candidate agrees to (shown on the portal, stored with the consent). Recording items are left out of a written (accommodation) interview. */
+export const CONSENT_VERSION = "2026-11-30";
+/** What the candidate agrees to (shown on the portal, stored with the consent). Recording items are left out of a written (accommodation) interview; the face check only when it is on. */
 export const CONSENT_ITEMS = {
-  audio: "Recording of my audio",
-  video: "Recording of my video",
-  transcription: "Automatic transcription of my answers (speech-to-text)",
-  ai: "AI analysis of my answers to produce a score and report for the HR team, who make the hiring decision",
-  storage: "Secure storage of the recording and transcript for the retention period, then deletion",
+  video: "Video recording of the interview",
+  audio: "Audio recording of the interview",
+  transcription: "Turning my spoken answers into text with a speech-to-text service (Deepgram, or my browser's own speech service: Google for Chrome, Microsoft for Edge), which receives the audio of my spoken answers only to produce the text",
+  ai: "AI analysis of my answers to produce a job-related score and report for the HR team",
+  storage: "Secure storage of the recording, transcript and report for the retention period",
+  face_check: "A face and eye-direction check that runs only in my browser during the interview, to warn HR when no face or more than one face is seen, or when my eyes seem to read from somewhere else (only these warnings are sent; no images are analysed anywhere else, and it never decides anything by itself)",
 } as const;
 export type ConsentItem = keyof typeof CONSENT_ITEMS;
+
+/** The consent items an interview asks for. */
+export const consentItemsFor = (mode: InterviewMode, faceCheck: boolean): ConsentItem[] =>
+  mode === "text" ? ["ai", "storage"] : ["video", "audio", "transcription", "ai", "storage", ...(faceCheck ? (["face_check"] as const) : [])];
+
+// --- interview language ----------------------------------------------------------------------
+
+/** The interview language as GrowthValley names it: English, Hindi or Hinglish. */
+export type InterviewLanguage = "en" | "hi" | "hinglish";
+
+/** en | hi | hinglish from the saved language (a BCP-47 tag such as en-IN or hi-IN, or "hinglish"). */
+export function languageOf(tag: string | null | undefined): InterviewLanguage {
+  const t = String(tag ?? "").trim().toLowerCase();
+  if (t === "hinglish" || t === "hi-latn" || t.startsWith("hi-latn")) return "hinglish";
+  if (t === "hi" || t.startsWith("hi-")) return "hi";
+  return "en";
+}
+
+/** The language for the browser's speech recognition and voice (BCP-47). */
+export function speechLangOf(tag: string | null | undefined): string {
+  const lang = languageOf(tag);
+  if (lang === "hi") return "hi-IN";
+  if (lang === "hinglish") return "en-IN";
+  const t = String(tag ?? "").trim();
+  return /^en-[A-Za-z]{2}$/.test(t) ? t : "en-IN";
+}
+
+export const languageNameOf: Record<InterviewLanguage, string> = { en: "English", hi: "Hindi", hinglish: "Hinglish (Hindi and English mixed)" };
+
+/** The practice question in the interview language (as on GrowthValley). */
+export const PRACTICE_QUESTIONS: Record<InterviewLanguage, string> = {
+  en: "Tell us what you did yesterday, in two or three sentences.",
+  hi: "कल आपने क्या किया, दो-तीन वाक्यों में बताइए।",
+  hinglish: "Kal aapne kya kiya, do-teen sentences mein batayiye.",
+};
 
 // --- must-ask questions ------------------------------------------------------------------------
 
@@ -536,21 +964,25 @@ export const MUST_ASK_TEXT_MAX = 500;
  * Reads HR's must-ask lines: "section: question" or just "question"
  * (job-specific). A section can be its key or its label's first word
  * ("technical", "behavioural", "problem_solving"…). Empty lines are dropped.
+ * `keys`: the interview's section keys, so sections HR added are read too
+ * (a line without a known section goes to job-specific, else the first of them).
  */
-export function parseMustAsk(lines: readonly string[]): { section: SectionKey; text: string }[] {
+export function parseMustAsk(lines: readonly string[], keys?: readonly string[]): { section: SectionKey; text: string }[] {
   const out: { section: SectionKey; text: string }[] = [];
   const alias: Record<string, SectionKey> = {
     intro: "intro", introduction: "intro", technical: "technical", problem_solving: "problem_solving", problem: "problem_solving",
     "problem solving": "problem_solving", job_specific: "job_specific", "job specific": "job_specific", job: "job_specific",
     experience: "experience", behavioral: "behavioral", behavioural: "behavioral",
   };
+  for (const k of keys ?? []) alias[k] = k;
+  const fallback = !keys?.length || keys.includes("job_specific") ? "job_specific" : keys[0];
   for (const raw of lines) {
     const line = raw.trim();
     if (!line) continue;
-    const m = /^([a-z _]{3,20}):\s*(.+)$/i.exec(line);
-    const section = m ? alias[m[1].trim().toLowerCase()] : undefined;
+    const m = /^([a-z][a-z0-9 _]{1,39}):\s*(.+)$/i.exec(line);
+    const section = m && Object.hasOwn(alias, m[1].trim().toLowerCase()) ? alias[m[1].trim().toLowerCase()] : undefined;
     const text = (section ? m![2] : line).trim().slice(0, MUST_ASK_TEXT_MAX);
-    if (text.length >= 5) out.push({ section: section ?? "job_specific", text });
+    if (text.length >= 5) out.push({ section: section ?? fallback, text });
     if (out.length >= MUST_ASK_MAX) break;
   }
   return out;
@@ -558,7 +990,7 @@ export function parseMustAsk(lines: readonly string[]): { section: SectionKey; t
 
 // --- picking times ---------------------------------------------------------------------------------
 
-export type SlotRules = { startHour: number; endHour: number; skipSundays: boolean; durationMinutes: number };
+export type SlotRules = { startHour: number; endHour: number; skipSundays: boolean; durationMinutes: number; timeZone?: string };
 
 /** Whether a time is a slot an interview may start at: on the half hour, in working hours, not on a skipped Sunday. */
 export function isWorkingSlot(t: Date, rules: SlotRules): boolean {
@@ -600,7 +1032,8 @@ export const attentionQueueInfo: Record<AttentionQueue, { label: string; hint: s
 };
 
 /** What HR can do to many interviews at once (Schedule → select → action). */
-export const BULK_ACTIONS = ["remind", "resend_invite", "auto_schedule", "extend_24h", "evaluate", "shortlist", "reject", "cancel"] as const;
+// resend / deadline / score / decision / export / cancel are GrowthValley's bulk bar; the rest stay for the API.
+export const BULK_ACTIONS = ["remind", "resend_invite", "resend", "auto_schedule", "extend_24h", "deadline", "evaluate", "score", "decision", "shortlist", "reject", "cancel"] as const;
 export type BulkAction = (typeof BULK_ACTIONS)[number];
 export const isBulkAction = (v: unknown): v is BulkAction => typeof v === "string" && (BULK_ACTIONS as readonly string[]).includes(v);
 export const BULK_MAX = 100;
@@ -610,6 +1043,10 @@ export const bulkActionLabel: Record<BulkAction, string> = {
   resend_invite: "Send the invitation again",
   auto_schedule: "Schedule at the next free time",
   extend_24h: "Keep the link open 24 hours longer",
+  resend: "Resend the invitation",
+  deadline: "Change the deadline",
+  score: "Score again",
+  decision: "Set the HR decision",
   evaluate: "Evaluate (again)",
   shortlist: "Shortlist",
   reject: "Reject",

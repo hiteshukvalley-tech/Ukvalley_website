@@ -44,8 +44,11 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      # Enter one fixed long secret (32+ characters) and NEVER change it: saved
+      # API keys, the Google Calendar connection and recordings are encrypted
+      # with it. A new value makes them unreadable and signs everyone out.
       - key: AUTH_SECRET
-        generateValue: true
+        sync: false
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DB

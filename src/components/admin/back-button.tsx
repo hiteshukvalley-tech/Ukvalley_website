@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmLeave } from "./leave-guard";
 import { Suspense, useEffect, useSyncExternalStore } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -104,7 +105,8 @@ function BackButtonInner() {
   // The dashboard is the top: only show Back there when you came from another panel page.
   if (pathname === "/admin" && !hasPrevious) return null;
 
-  const goBack = () => {
+  const goBack = async () => {
+    if (!(await confirmLeave())) return;
     const t = load();
     const previous = t[t.length - 1]?.path === pathname ? t[t.length - 2] : undefined;
     // record() sees the previous page come back and drops the current one.
@@ -117,9 +119,10 @@ function BackButtonInner() {
       onClick={goBack}
       className="mb-4 inline-flex items-center gap-1.5 rounded-lg border border-uk-line bg-uk-card px-3 py-1.5 text-sm font-medium text-uk-muted transition-colors hover:bg-uk-surface-2 hover:text-uk-heading focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-uk-blue"
       aria-label={hasPrevious ? "Go back to the previous page" : "Go back one level"}
+      title={hasPrevious ? "Go back to the previous page" : "Go to the page above this one"}
     >
       <ArrowLeft className="h-4 w-4" aria-hidden />
-      Back
+      Go back
     </button>
   );
 }

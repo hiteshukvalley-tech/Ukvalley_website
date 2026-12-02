@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { fitDescription } from "@/lib/meta-description";
 import { getPageContent } from "@/lib/pages-store";
 import { ukText } from "@/lib/texts";
 import { SHARE_IMAGE, SITE_INDEXABLE } from "@/lib/site-origin";
@@ -42,10 +43,11 @@ export function headlineTitle(headline: string, ...fuller: string[]): Metadata["
 export function withSharePreview(meta: Metadata): Metadata {
   const title =
     typeof meta.title === "string" ? meta.title : meta.title && "absolute" in meta.title ? meta.title.absolute : undefined;
-  const description = meta.description ?? undefined;
+  const description = fitDescription(meta.description);
   const url = typeof meta.alternates?.canonical === "string" ? meta.alternates.canonical : undefined;
   return {
     ...meta,
+    ...(description ? { description } : {}),
     openGraph: {
       type: "website",
       locale: "en_IN",

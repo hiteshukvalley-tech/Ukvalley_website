@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { canManageKeys } from "@/lib/admin-access";
 import { requireAdmin } from "@/lib/admin-session";
 import { hasDatabaseUrl } from "@/lib/db/client";
 import { sendTestEmail } from "@/lib/mailer";
@@ -36,6 +37,8 @@ export type SmtpState = {
 const SECURITIES: SmtpSecurity[] = ["ssl", "starttls", "none"];
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/i;
+/** The company email moved to Connected services (several sets, GrowthValley's "Company email (SMTP)"). */
+const MOVED = "The company email is now saved under Settings → Connected services → Company email (SMTP).";
 const NO_DB = "Database is not connected (MONGODB_URI missing), so email settings can't be saved.";
 /** The ports mail servers take submissions on; anything else could aim the server at some other service. */
 const PORTS = [25, 465, 587, 2525];
@@ -46,13 +49,18 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 async function authorize(key: string): Promise<{ me: { id: string; email: string }; scope: SmtpScope }> {
   const me = await requireAdmin();
   const scope = parseScope(String(key));
-  const allowed = scope && (me.role === "admin" || (scope.kind === "user" && scope.userId === me.id));
-  if (!allowed) redirect("/admin?denied=1");
+  // The HR (company) mailbox: admins, and HR staff (Settings → Connected services, as on GrowthValley).
+  const allowed =
+    scope && (me.role === "admin" || (scope.kind === "user" && scope.userId === me.id) || (scope.kind === "hr" && canManageKeys(me.role, me.access)));
+  if (!allowed) redirect("/admin/no-access");
   return { me, scope };
 }
 
 function refresh(scope: SmtpScope) {
-  if (scope.kind === "hr") revalidatePath("/admin/settings");
+  if (scope.kind === "hr") {
+    revalidatePath("/admin/settings");
+    revalidatePath("/admin/account");
+  }
   else {
     revalidatePath("/admin/account");
     revalidatePath(`/admin/users/${scope.userId}`);
@@ -117,6 +125,7 @@ export async function saveSmtpAction(key: string, _prev: SmtpState, formData: Fo
   const { me, scope } = await authorize(key);
   const { values, pass } = read(formData);
   const nonce = Date.now();
+  if (scope.kind === "hr") return { status: "error", message: MOVED, values, nonce };
   if (!hasDatabaseUrl()) return { status: "error", message: NO_DB, values, nonce };
 
   const { config, errors } = await toConfig(scope, values, pass);
@@ -127,9 +136,7 @@ export async function saveSmtpAction(key: string, _prev: SmtpState, formData: Fo
     return { status: "error", message: `Could not save: ${errorText(e)}`, values, nonce };
   }
   refresh(scope);
-  const message = scope.kind === "hr"
-    ? "HR email settings saved. Automatic emails now use them — send a test email to check."
-    : "Email settings saved. Emails sent by this user now use them — send a test email to check.";
+  const message = "Email settings saved. Emails sent by this user now use them — send a test email to check.";
   return { status: "saved", message, values, nonce };
 }
 
@@ -138,6 +145,7 @@ export async function testSmtpAction(key: string, _prev: SmtpState, formData: Fo
   const { scope } = await authorize(key);
   const { values, pass } = read(formData);
   const nonce = Date.now();
+  if (scope.kind === "hr") return { status: "error", message: MOVED, values, nonce };
   const { config, errors } = await toConfig(scope, values, pass);
   if (!values.testTo || !EMAIL.test(values.testTo)) errors.testTo = "Enter the email address to send the test to.";
   if (!config || errors.testTo) return { status: "error", message: "Please fix the highlighted fields.", errors, values, nonce };
@@ -155,6 +163,7 @@ export async function testSmtpAction(key: string, _prev: SmtpState, formData: Fo
 export async function removeSmtpAction(key: string): Promise<SmtpState> {
   const { scope } = await authorize(key);
   const nonce = Date.now();
+  if (scope.kind === "hr") return { status: "error", message: MOVED, nonce };
   if (!hasDatabaseUrl()) return { status: "error", message: NO_DB, nonce };
   try {
     await deleteSmtpSettings(scope);

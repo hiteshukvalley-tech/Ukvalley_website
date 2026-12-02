@@ -1,12 +1,18 @@
 import { fail, hrApi, isoDate, ok, readJson, refreshPanel, text } from "@/lib/ai-interview/http";
 import { detailView } from "@/lib/ai-interview/api-views";
 import {
-  addComment, applyDecision, cancelInterview, overrideRecommendation, requestEvaluation, scheduleInterview, sendReminderNow,
+  addComment, applyDecision, cancelInterview, IntegrityConfirmError, overrideRecommendation, requestEvaluation, retakeInterview, scheduleInterview, sendReminderNow, setDecision,
 } from "@/lib/ai-interview/lifecycle";
+import { isAiDecision } from "@/lib/ai-interview/decision";
+import { hrLimited } from "@/lib/ai-interview/hr-limits";
 import { readInterviewModels } from "@/lib/ai-interview/models-store";
 import { listSegments } from "@/lib/ai-interview/recordings";
 import { effectiveRecommendation, getInterview, listAudit } from "@/lib/ai-interview/store";
-import { HR_COMMENT_MAX, isHrDecision, isRecommendation } from "@/lib/ai-interview/types";
+import { HR_COMMENT_MAX, companyZone, isHrDecision, isRecommendation } from "@/lib/ai-interview/types";
+import { getAiSettings } from "@/lib/ai-interview/settings-store";
+/** The company time zone (AI interview settings): a time without a zone in the request is read there. */
+const zoneNow = async () => companyZone((await getAiSettings().catch(() => null))?.settings);
+
 import { revalidatePath } from "next/cache";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +38,15 @@ type Ctx = { params: Promise<{ id: string; action: string }> };
 //   POST …/{id}/regenerate    new questions (only before the candidate answers)
 //   POST …/{id}/message       { subject, body }: HR's own email to the candidate
 //   PUT  …/{id}/extend        { hours: 2|6|24|48|72 }: keep the link open longer (reopens a missed/expired one)
+//   PUT  …/{id}/deadline      { deadline: "YYYY-MM-DD", notify? }: open until 11:59 pm that day in the interview's time zone (reopens a missed/expired one)
+//   POST …/{id}/next-round    { note?, notifyCandidate?, updateApplication?, scheduleBy?: "hr"|"candidate", confirmIntegrity? }
+//   POST …/{id}/retake        { days? }: cancel this one ("Retake", kept) and send a new interview
+//
+// The decision (GrowthValley): PUT …/decision { decision: "next_round"|"hold"|"reject"|null, note?,
+// updateApplication?, notifyCandidate?, confirmIntegrity? } answers the interview plus
+// { applicationUpdated, applicationReason, applicationStatus, candidateEmail }. "Next round" on an
+// interview with serious integrity warnings answers 409 (details: [{ field: "confirmIntegrity" }])
+// until confirmIntegrity is true. The older decisions (shortlist, move_stage, reassess, comment) still work.
 
 const tools = () => import("@/lib/ai-interview/hr-tools");
 
@@ -87,6 +102,30 @@ export function POST(request: Request, { params }: Ctx) {
   return hrApi(request, async (me) => {
     const { id, action } = await params;
     if (!(await getInterview(id))) return fail("Interview not found.", 404);
+    if (action === "next-round") {
+      const b = await readJson(request);
+      const { nextRound } = await import("@/lib/ai-interview/next-round");
+      try {
+        const d = await nextRound(id, { note: text(b.note, 1000), updateApplication: b.updateApplication !== false, notifyCandidate: b.notifyCandidate === true, scheduleBy: b.scheduleBy === "candidate" ? "candidate" : "hr", confirmIntegrity: b.confirmIntegrity === true }, me.email);
+        refreshPanel(id);
+        revalidatePath("/admin/applications", "layout");
+        const { interview, ...rest } = d;
+        return ok({ ...rest, decision: interview?.hr.current ?? null });
+      } catch (e) {
+        if (e instanceof IntegrityConfirmError) return fail(e.message, 409, [{ field: "confirmIntegrity", message: "Confirm that you checked the warnings and the recording." }]);
+        throw e;
+      }
+    }
+    const postLimit = action === "evaluate" ? "evaluate" : action === "retake" || action === "resend" ? "send" : null;
+    const postLimited = postLimit ? await hrLimited(postLimit, me.email) : null;
+    if (postLimited) return fail(postLimited, 429);
+    if (action === "retake") {
+      const b = await readJson(request);
+      const days = Number(b.days ?? b.windowDays);
+      const created = await retakeInterview(id, me.email, Number.isInteger(days) && days > 0 ? days : undefined);
+      refreshPanel(id);
+      return ok(detailView(created), 201);
+    }
     if (action === "evaluate") {
       await requestEvaluation(id, me.email);
       refreshPanel(id);
@@ -94,7 +133,7 @@ export function POST(request: Request, { params }: Ctx) {
     }
     if (action === "resend" || action === "auto-schedule" || action === "resume" || action === "regenerate") {
       const t = await tools();
-      if (action === "resend") await t.resendInvitation(id, me.email);
+      if (action === "resend") await t.resendInvitation(id, me.email, { newLink: (await readJson(request)).newLink === true });
       else if (action === "resume") await t.grantExtraResume(id, me.email);
       else if (action === "regenerate") await t.regenerateQuestions(id, me.email);
       else await t.autoSchedule(id, me.email);
@@ -123,8 +162,11 @@ export function PUT(request: Request, { params }: Ctx) {
     if (!(await getInterview(id))) return fail("Interview not found.", 404);
     const b = await readJson(request);
 
+    const putLimited = action === "deadline" || action === "cancel" || action === "reschedule" ? await hrLimited("send", me.email) : null;
+    if (putLimited) return fail(putLimited, 429);
+
     if (action === "reschedule") {
-      const startsAt = isoDate(b.startsAt);
+      const startsAt = isoDate(b.startsAt, await zoneNow());
       if (!startsAt) return fail("startsAt must be an ISO date-time, e.g. 2026-11-24T11:00:00+05:30.", 422);
       if (startsAt.getTime() < Date.now() - 5 * 60_000) return fail("startsAt must be in the future.", 422);
       const updated = await scheduleInterview(id, startsAt, me.email);
@@ -139,11 +181,37 @@ export function PUT(request: Request, { params }: Ctx) {
       return ok(detailView(updated));
     }
 
+    if (action === "deadline") {
+      const t = await tools();
+      const day = text(b.deadline, 10);
+      if (!t.deadlineOfDate(day)) return fail('deadline must be a day, e.g. "2026-12-05".', 422);
+      const updated = await t.changeDeadlineOnDay(id, day, me.email, { notify: b.notify !== false });
+      refreshPanel(id);
+      return ok(detailView(updated));
+    }
+
     if (action === "cancel") {
-      const updated = await cancelInterview(id, me.email, text(b.reason, 300));
+      const updated = await cancelInterview(id, me.email, text(b.reason, 500), { notify: b.notify !== false });
       if (!updated) return fail("Interview not found.", 404);
       refreshPanel(id);
       return ok(detailView(updated));
+    }
+
+    if (action === "decision" && (b.decision === null || isAiDecision(b.decision)) && b.override === undefined) {
+      try {
+        const r = await setDecision(
+          id,
+          { decision: b.decision as Parameters<typeof setDecision>[1]["decision"], note: text(b.note, 1000), updateApplication: b.updateApplication === true, notifyCandidate: b.notifyCandidate === true, confirmIntegrity: b.confirmIntegrity === true, skipBookingLink: b.skipBookingLink === true },
+          me.email
+        );
+        refreshPanel(id);
+        revalidatePath("/admin/applications", "layout");
+        const { interview, ...rest } = r;
+        return ok({ applied: [b.decision ?? "cleared"], ...rest, interview: interview ? detailView(interview) : null });
+      } catch (e) {
+        if (e instanceof IntegrityConfirmError) return fail(e.message, 409, [{ field: "confirmIntegrity", message: "Confirm that you checked the warnings and the recording." }]);
+        throw e;
+      }
     }
 
     if (action === "decision") {
@@ -156,7 +224,7 @@ export function PUT(request: Request, { params }: Ctx) {
       // 400, as before this check moved up front (overrideRecommendation refuses it the same way).
       if (b.override && text(b.reason, 1000).trim().length < 5) return fail("Give a reason for the override.", 400);
       if (b.decision !== undefined) {
-        if (!isHrDecision(b.decision)) return fail("decision must be shortlist, reject, next_round, move_stage, reassess or comment.", 422);
+        if (!isHrDecision(b.decision)) return fail("decision must be next_round, hold, reject (or null to clear), shortlist, move_stage, reassess or comment.", 422);
         if (b.decision === "comment" && !note) return fail("note is required for a comment.", 422);
       }
       // The decision first: it is the part that can still be refused (reassess with an open
@@ -165,7 +233,12 @@ export function PUT(request: Request, { params }: Ctx) {
         if (b.decision === "comment") {
           await addComment(id, note, me.email);
         } else {
-          await applyDecision(id, b.decision, note, me.email, text(b.stage, 40) || undefined);
+          try {
+            await applyDecision(id, b.decision, note, me.email, text(b.stage, 40) || undefined, { confirmIntegrity: b.confirmIntegrity === true });
+          } catch (e) {
+            if (e instanceof IntegrityConfirmError) return fail(e.message, 409, [{ field: "confirmIntegrity", message: "Confirm that you checked the warnings and the recording." }]);
+            throw e;
+          }
         }
         did.push(b.decision);
       }

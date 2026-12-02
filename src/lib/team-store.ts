@@ -61,9 +61,10 @@ const cachedHasAny = unstable_cache(
 export async function getTeam(): Promise<TeamMember[]> {
   if (!hasDatabaseUrl()) return builtInTeam;
   try {
-    if (!(await cachedHasAny())) return builtInTeam;
-    const published = await cachedPublished();
-    return published;
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
+    // Drafts are never shown, even when every item is a draft.
+    return hasAny ? published : builtInTeam;
   } catch {
     return builtInTeam;
   }

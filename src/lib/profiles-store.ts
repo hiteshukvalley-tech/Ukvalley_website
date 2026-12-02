@@ -51,6 +51,11 @@ export async function saveProfile(user: Pick<SessionUser, "id">, profile: Profil
   }
 }
 
+/** Saves only the photo ("/media/<id>" or "" to remove it), as soon as it is uploaded. */
+export async function saveProfilePhoto(user: Pick<SessionUser, "id">, photo: string) {
+  await col().updateOne({ _id: user.id }, { $set: { photo, updatedAt: new Date() } }, { upsert: true });
+}
+
 /** Marks every notification up to now as read for this user. */
 export async function markNotificationsSeen(user: Pick<SessionUser, "id">) {
   await col().updateOne({ _id: user.id }, { $set: { notificationsSeenAt: new Date() } }, { upsert: true });

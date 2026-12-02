@@ -9,6 +9,8 @@ import { checkOwnerCredentials, revokeOwnerSessions } from "@/lib/owner-password
 import { authenticateUser, bumpSessionVersion } from "@/lib/users-store";
 import { EMAIL_MAX, PASSWORD_MAX } from "@/lib/users-validation";
 import { clientIp } from "@/lib/client-ip";
+import { PANEL_COOKIE, loginPath, panelSignInError, readPanel, safeNext } from "@/lib/panel-access";
+import { isHrMember } from "@/lib/admin-access";
 
 export type LoginState = { error?: string; email?: string; errors?: { password?: string } };
 
@@ -56,6 +58,9 @@ export async function loginAction(
 ): Promise<LoginState> {
   const email = String(formData.get("email") ?? "");
   const password = String(formData.get("password") ?? "");
+  // The panel this sign-in page belongs to (/hr opens it with panel=hr) and the page that asked for it.
+  const panel = readPanel(formData.get("panel"));
+  const next = safeNext(formData.get("next"));
   // Same limits as the inputs' maxLength (a request can skip the browser).
   // No account has longer values, and this keeps huge inputs away from scrypt.
   if (email.length > EMAIL_MAX || password.length > PASSWORD_MAX) {
@@ -97,8 +102,18 @@ export async function loginAction(
   // typos from a shared office address don't lock everyone else out.
   fails.delete(ipKey);
   fails.delete(accountKey);
+  // HR accounts sign in to the HR panel (/hr) only; other team members to the admin panel (GrowthValley's PANEL_ROLES).
+  const wrongPanel = panelSignInError(panel, user.role, user.access);
+  if (wrongPanel) return { error: wrongPanel, email };
   await setSessionCookie(user);
-  redirect("/admin");
+  // Which panel this browser now uses: the HR panel shows only the hiring sections (proxy.ts, the panel layout).
+  const jar = await cookies();
+  if (panel === "hr") {
+    jar.set(PANEL_COOKIE, "hr", { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge: 400 * 24 * 60 * 60 });
+  } else {
+    jar.delete(PANEL_COOKIE);
+  }
+  redirect(next);
 }
 
 /**
@@ -116,6 +131,9 @@ export async function logoutAction() {
       // Database unreachable: clearing the cookie is all that can be done.
     }
   }
-  (await cookies()).delete(SESSION_COOKIE);
-  redirect("/admin/login");
+  const jar = await cookies();
+  jar.delete(SESSION_COOKIE);
+  // HR staff, and anyone signed in to the HR panel, go back to the HR sign-in (/hr); everyone else to the admin one.
+  const hr = jar.get(PANEL_COOKIE)?.value === "hr" || (session && isHrMember(session.role, session.access));
+  redirect(hr ? loginPath("hr") : loginPath("admin"));
 }

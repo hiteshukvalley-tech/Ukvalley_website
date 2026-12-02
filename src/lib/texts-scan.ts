@@ -187,7 +187,9 @@ export function scanHtml(html: string): ScanItem[] {
       meta.push(mark);
       stack.push(name);
       blockStack.push(INLINE.has(name) ? curBlock() : ++blockCount);
-      // data-scan-skip: a second copy of something listed elsewhere (e.g. the tablet-size hero artwork)
+      // data-scan-skip: a second copy of something listed elsewhere (e.g. the tablet-size hero artwork),
+      // or a value the page works out rather than a text to edit: a count of items, a step or slide
+      // number, an animated counter's start value, a live character count, a chart's data value.
       const skipHere = SKIP.has(name) || attr(attrs, "data-scan-skip") !== undefined;
       skips.push(skipHere);
       if (skipHere) skipDepth++;

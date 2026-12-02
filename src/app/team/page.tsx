@@ -207,7 +207,7 @@ export default async function TeamPage() {
             <Reveal className="flex flex-wrap items-end justify-between gap-4">
               <div className="max-w-2xl">
                 <h2 className="font-heading text-2xl font-bold text-uk-heading sm:text-3xl">{ukText("Join them")}</h2>
-                <p className="mt-3 text-uk-gray">{ukText("We're hiring engineers and designers who want to own outcomes, ")}{ukText(careers.length)}{" "}{ukText("roles open now.")}</p>
+                <p className="mt-3 text-uk-gray">{ukText("We're hiring engineers and designers who want to own outcomes, ")}<span data-scan-skip="">{careers.length}</span>{" "}{ukText("roles open now.")}</p>
               </div>
               <Link
                 href={ukText("/careers")}

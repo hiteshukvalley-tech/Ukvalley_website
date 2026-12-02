@@ -1,8 +1,12 @@
 import { hrApi, int, isoDate, ok, fail, readJson, refreshPanel, text } from "@/lib/ai-interview/http";
 import { listView, detailView } from "@/lib/ai-interview/api-views";
-import { createForApplication } from "@/lib/ai-interview/lifecycle";
+import { createForApplication, sendAiInterview } from "@/lib/ai-interview/lifecycle";
 import { listInterviews, type InterviewQuery } from "@/lib/ai-interview/store";
-import { isAttentionQueue, isInterviewStatus, isRecommendation } from "@/lib/ai-interview/types";
+import { companyZone, isAttentionQueue, isInterviewStatus, isRecommendation } from "@/lib/ai-interview/types";
+import { getAiSettings } from "@/lib/ai-interview/settings-store";
+/** The company time zone (AI interview settings): a time without a zone in the request is read there. */
+const zoneNow = async () => companyZone((await getAiSettings().catch(() => null))?.settings);
+
 
 export const dynamic = "force-dynamic";
 
@@ -27,8 +31,8 @@ export function GET(request: Request) {
       recommendation: isRecommendation(rec) ? rec : "",
       minScore: Math.min(100, Number(p.get("minScore")) || 0),
       q: text(p.get("q"), 100),
-      from: isoDate(p.get("from")) ?? undefined,
-      to: isoDate(p.get("to")) ?? undefined,
+      from: isoDate(p.get("from"), await zoneNow()) ?? undefined,
+      to: isoDate(p.get("to"), await zoneNow()) ?? undefined,
       sort: sort === "score" || sort === "created" ? sort : "schedule",
       queue: isAttentionQueue(p.get("queue")) ? (p.get("queue") as InterviewQuery["queue"]) : "",
       page: int(p.get("page"), 1),
@@ -44,18 +48,27 @@ export function GET(request: Request) {
 /**
  * POST /admin/api/ai-interviews: create (and optionally schedule) an AI
  * interview for an application. Body: { applicationId, startsAt?: ISO,
- * mode?: "video" | "text" }. Without startsAt the interview is created
- * unscheduled; schedule it with PUT …/{id}/reschedule.
+ * mode?: "video" | "text", days?: 1–30 }. Without startsAt the interview is created
+ * unscheduled; schedule it with PUT …/{id}/reschedule. With days (or send: true) it is sent
+ * at once, open for that many days (default: the setting).
  */
 export function POST(request: Request) {
   return hrApi(request, async (me) => {
     const b = await readJson(request);
     const applicationId = text(b.applicationId, 64);
     if (!applicationId) return fail("applicationId is required.", 422);
-    const startsAt = b.startsAt ? isoDate(b.startsAt) : null;
+    const startsAt = b.startsAt ? isoDate(b.startsAt, await zoneNow()) : null;
     if (b.startsAt && !startsAt) return fail("startsAt must be an ISO date-time.", 422);
     if (startsAt && startsAt.getTime() < Date.now() - 5 * 60_000) return fail("startsAt must be in the future.", 422);
     const mode = b.mode === "text" || b.mode === "video" ? b.mode : undefined;
+    // { days } (1–30): sent at once and open until 11:59 pm (company time zone) that many days later (GrowthValley's "Days to complete").
+    const days = Number(b.days ?? b.windowDays);
+    if (b.days !== undefined || b.windowDays !== undefined || b.send === true) {
+      if (startsAt) return fail("Send either startsAt (a scheduled time) or days (send now), not both.", 422);
+      const sent = await sendAiInterview(applicationId, me.email, { days: Number.isInteger(days) && days >= 1 && days <= 30 ? days : undefined, mode });
+      refreshPanel(sent.id);
+      return ok(detailView(sent), 201);
+    }
     const i = await createForApplication(applicationId, me.email, startsAt, mode);
     refreshPanel(i.id);
     return ok(detailView(i), 201);

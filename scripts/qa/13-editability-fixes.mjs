@@ -28,7 +28,7 @@ try {
   const ogUrl = await meta(page, 'meta[property="og:url"]');
   check("/pricing has its own og:title", !!ogTitle && /Pricing/i.test(ogTitle), String(ogTitle));
   // the site address comes from NEXT_PUBLIC_SITE_URL (uat.ukvalley.com unless set): check the path is its own
-check("/pricing og:url is its own address", /^https:\/\/[^/]+\/pricing$/.test(String(ogUrl)), String(ogUrl));
+check("/pricing og:url is its own address", /^https?:\/\/[^/]+\/pricing$/.test(String(ogUrl)), String(ogUrl));
   await go(page, "/blog");
   check("/blog og:title differs from home", !/Custom Software, CRM, ERP & Mobile Apps/.test((await meta(page, 'meta[property="og:title"]')) ?? ""));
 

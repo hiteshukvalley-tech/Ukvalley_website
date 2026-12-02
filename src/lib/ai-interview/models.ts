@@ -36,7 +36,7 @@
 import { createHash } from "node:crypto";
 import type { InterviewRecord } from "./store";
 import {
-  CRITERIA_KEYS, SECTION_KEYS, criterionLabel, recommendationLabel, sectionLabel,
+  criteriaRowsOf, recommendationLabel, sectionNameOf,
   type AiInterviewSettings, type Recommendation, type SectionKey,
 } from "./types.ts";
 
@@ -329,7 +329,7 @@ export function buildModels(i: InterviewRecord): InterviewModels {
     kind: "spoken",
     order: n,
     section: q.section,
-    sectionLabel: sectionLabel[q.section],
+    sectionLabel: sectionNameOf(q.section, i.config),
     text: q.text,
     intent: q.intent,
     followUpOf: q.followUpOf ?? null,
@@ -444,16 +444,16 @@ export function buildModels(i: InterviewRecord): InterviewModels {
     passingScore: result?.passingScore ?? null,
     passed: result ? result.overall >= result.passingScore : null,
     criteria: result
-      ? CRITERIA_KEYS.map((k) => ({
+      ? criteriaRowsOf(i.config).map(({ key: k, label, weight }) => ({
           key: k,
-          label: criterionLabel[k],
-          weight: i.config.criteriaWeights[k] ?? 0,
+          label,
+          weight,
           score: result.criteria[k]?.score ?? 0,
           evidence: result.criteria[k]?.evidence ?? "",
         }))
       : [],
     sections: result
-      ? SECTION_KEYS.filter((k) => typeof result.sections[k] === "number").map((k) => ({ key: k, label: sectionLabel[k], score: result.sections[k]! }))
+      ? Object.entries(result.sections).filter((e): e is [string, number] => typeof e[1] === "number").map(([k, score]) => ({ key: k, label: sectionNameOf(k, i.config), score }))
       : [],
     testScore: result?.testScore ?? i.mcq?.score ?? null,
     aiRecommendation: result?.aiRecommendation ?? null,

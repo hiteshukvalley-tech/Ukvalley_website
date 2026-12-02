@@ -64,7 +64,8 @@ export function MetricRing({ value, suffix = "%", label, size = 120 }: MetricRin
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="font-heading text-2xl font-bold text-uk-blue">
+          {/* counts up from 0: not a text to edit (data-scan-skip) */}
+          <span className="font-heading text-2xl font-bold text-uk-blue" data-scan-skip="">
             {display}
             {suffix}
           </span>

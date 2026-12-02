@@ -1,5 +1,5 @@
-import { ADMIN_ROLES, type AdminRole } from "./admin-auth";
-import { cleanAccess } from "./admin-access";
+import { ADMIN_ROLES, type AdminRole } from "./admin-auth.ts";
+import { HR_ACCESS, cleanAccess, isHrMember } from "./admin-access.ts";
 import type { FieldErrors } from "./list-utils";
 
 export type { FieldErrors };
@@ -14,6 +14,37 @@ export const roleHelp: Record<AdminRole, string> = {
   admin: "Full access, including users and site settings.",
   editor: "Only the sections you tick below. Never users, site settings or migration.",
 };
+
+/**
+ * The roles the user form offers, as on GrowthValley (Admin / HR / …). "hr" is
+ * not stored as its own role: it is saved as a team member with exactly the HR
+ * sections (HR_ACCESS), so sessions, the proxy and every access check stay as
+ * they are. Such an account signs in at /hr (see panel-access.ts).
+ */
+export type FormRole = AdminRole | "hr";
+export const FORM_ROLES: readonly FormRole[] = ["admin", "hr", "editor"];
+
+export const formRoleLabel: Record<FormRole, string> = {
+  admin: "Admin (can sign in to this panel)",
+  hr: "HR (HR panel at /hr: Dashboard, Careers, AI interviews)",
+  editor: "Team member (only the sections you tick)",
+};
+
+/**
+ * The form role of a stored user: "hr" for a team member with exactly the HR
+ * sections. A subset stays a team member in the form (its checklist), so
+ * saving it unchanged never grants more; labels use isHrMember (roleNameOf).
+ */
+export function formRoleOf(role: AdminRole, access?: readonly string[]): FormRole {
+  if (role === "admin") return "admin";
+  return access && access.length === HR_ACCESS.length && HR_ACCESS.every((k) => access.includes(k)) ? "hr" : "editor";
+}
+
+/** The role's name in lists and on Settings: "HR" for any account that gets the HR panel (isHrMember). */
+export function roleNameOf(role: AdminRole, access?: readonly string[]): string {
+  if (role === "admin") return roleLabel.admin;
+  return isHrMember(role, access) ? "HR" : roleLabel[role];
+}
 
 export const TITLE_MAX = 60;
 
@@ -101,26 +132,27 @@ export type UserInput = {
 /**
  * Validates the create (`isNew`) or edit form. On create the password is
  * required; on edit it is optional and, when filled, resets the password.
- * The email is only checked on create — it can't be changed afterwards.
+ * The email is checked on edit too: an admin can change it (as on GrowthValley);
+ * an empty email on edit keeps the current one.
  */
 export function validateUser(
   v: UserValues,
   { isNew, email }: { isNew: boolean; email?: string }
 ): { ok: true; value: UserInput } | { ok: false; errors: FieldErrors } {
   const e: FieldErrors = {};
-  const mail = isNew ? v.email : (email ?? v.email);
+  const mail = isNew ? v.email : (v.email || email || "");
 
   if (v.name.length < 2) e.name = "Please enter a name.";
   else if (v.name.length > 80) e.name = "Name must be 80 characters or fewer.";
 
-  if (isNew) {
-    if (!EMAIL.test(v.email) || v.email.length > EMAIL_MAX) e.email = "Enter a valid email address.";
-  }
-  if (!(ADMIN_ROLES as readonly string[]).includes(v.role)) e.role = "Choose one of the listed roles.";
+  if (!EMAIL.test(mail) || mail.length > EMAIL_MAX) e.email = "Enter a valid email address.";
+  const isHr = v.role === "hr";
+  if (!isHr && !(ADMIN_ROLES as readonly string[]).includes(v.role)) e.role = "Choose one of the listed roles.";
   if (v.title.length > TITLE_MAX) e.title = `Job title must be ${TITLE_MAX} characters or fewer.`;
 
   // Team members need at least one section, or their panel would be empty.
-  const access = cleanAccess(v.access);
+  // HR: always the HR sections, whatever was ticked.
+  const access = isHr ? cleanAccess(HR_ACCESS) : cleanAccess(v.access);
   if (v.role === "editor" && access.length === 0) e.access = "Tick at least one section this person can use.";
 
   if (isNew || v.password) {
@@ -134,10 +166,10 @@ export function validateUser(
     value: {
       name: v.name,
       email: mail,
-      role: v.role as AdminRole,
+      role: isHr ? "editor" : (v.role as AdminRole),
       active: v.active === "on",
       ...(v.title ? { title: v.title } : {}),
-      ...(v.role === "editor" ? { access } : {}),
+      ...(v.role === "editor" || isHr ? { access } : {}),
       ...(v.password ? { password: v.password } : {}),
     },
   };

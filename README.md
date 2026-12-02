@@ -28,7 +28,7 @@ service that runs `npm ci && npm run build`, then `npm start`.
 
    | Key | Value |
    |---|---|
-   | `ADMIN_EMAIL` | owner login email |
+   | `ADMIN_EMAIL` | owner (Super Admin) login email: `ukvalley.com@oxo1.com` |
    | `ADMIN_PASSWORD` | a long, unique passphrase |
    | `MONGODB_URI` | Atlas connection string |
 

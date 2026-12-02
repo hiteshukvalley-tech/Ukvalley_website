@@ -1,8 +1,12 @@
 import Link from "@/components/site/intent-link";
 import { ChevronRight } from "lucide-react";
+import { currentPanel } from "@/lib/admin-session";
 
-/** Standard title block used at the top of every admin page. */
-export function PageHeader({
+/**
+ * Standard title block used at the top of every admin page. The breadcrumb
+ * starts with "HR" in the HR panel (/hr) and "Admin" in the admin panel, as on GrowthValley.
+ */
+export async function PageHeader({
   title,
   description,
   crumbs = [],
@@ -13,11 +17,12 @@ export function PageHeader({
   crumbs?: { label: string; href?: string }[];
   action?: React.ReactNode;
 }) {
+  const root = (await currentPanel()) === "hr" ? "HR" : "Admin";
   return (
     <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
       <div>
         <nav aria-label="Breadcrumb" className="mb-2 flex items-center gap-1 text-xs text-uk-muted">
-          <Link href="/admin" className="hover:text-uk-heading">Admin</Link>
+          <Link href="/admin" className="hover:text-uk-heading">{root}</Link>
           {crumbs.map((c, i) => (
             <span key={`${i}-${c.label}`} className="flex items-center gap-1">
               <ChevronRight className="h-3 w-3" />

@@ -3387,6 +3387,18 @@ export type Career = {
   perks: string[];
   /** Recruitment stages shown on the job page. */
   hiringProcess: HiringStep[];
+  /** Optional extras (as GrowthValley's job editor); missing on roles saved before them. */
+  department?: string;
+  /** shown on the job page, e.g. "₹15,000 – ₹30,000 per month" */
+  salary?: string;
+  /** salary range for the Apply form's expected-salary check (₹, per salaryPeriod) */
+  salaryMin?: number;
+  salaryMax?: number;
+  salaryPeriod?: "month" | "year";
+  /** short skill tags shown on the job page */
+  skills?: string[];
+  /** "What you'll learn" */
+  learn?: string[];
 };
 
 export const careers: Career[] = [

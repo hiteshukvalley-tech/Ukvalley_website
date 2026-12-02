@@ -8,23 +8,27 @@ import { changePassword, findUserIdByEmail } from "@/lib/users-store";
 // "Forgot password" for the admin panel, in three steps:
 //   1. requestResetCode  — emails a 6-digit code (valid 10 minutes)
 //   2. verifyResetCode   — checks the code (5 tries), returns a one-time token
-//   3. completeReset     — the token plus a new password changes the password
+//   3. completeReset     — the token plus a new password changes the password (15 minutes)
 // Only hashes of the code and token are stored. One document per email; it
-// lives an hour from the first code, which also caps how many codes are sent.
+// lives 24 hours from the first code, which caps the codes (6) and the wrong
+// codes (15) per account and day, as on GrowthValley.
 
 const COLLECTION = "passwordResets";
 export const CODE_TTL_MS = 10 * 60 * 1000;
-const TOKEN_TTL_MS = 10 * 60 * 1000;
+const TOKEN_TTL_MS = 15 * 60 * 1000;
 const RESEND_AFTER_MS = 60 * 1000;
-const MAX_CODES_PER_HOUR = 5;
+const MAX_CODES_PER_HOUR = 6; // per 24 hours (the name is kept for the update filter below)
+const MAX_FAILS_PER_DAY = 15;
 const MAX_TRIES = 5;
-const WINDOW_MS = 60 * 60 * 1000;
+const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 type ResetDoc = {
   _id: string; // email
   codeHash?: string;
   codeExpiresAt?: Date;
   tries: number;
+  /** wrong codes in this 24-hour window (a new code doesn't reset it) */
+  fails?: number;
   sentAt?: Date;
   sent: number;
   tokenHash?: string;
@@ -133,22 +137,31 @@ export async function requestResetCode(email: string): Promise<RequestOutcome> {
 }
 
 /** A wrong, expired or used-up code all read the same, so a guesser learns nothing. */
-export type VerifyOutcome = { ok: true; token: string } | { ok: false };
+export type VerifyOutcome = { ok: true; token: string } | { ok: false; reason?: "tries" };
 
 /** Checks a code. A right code is used up and exchanged for a one-time token. */
 export async function verifyResetCode(email: string, code: string): Promise<VerifyOutcome> {
   // Count the try before comparing, in one atomic step: parallel guesses each
   // use up a try, and none gets through once MAX_TRIES are used.
   const doc = await col().findOneAndUpdate(
-    { _id: email, codeHash: { $exists: true }, codeExpiresAt: { $gt: new Date() }, tries: { $lt: MAX_TRIES } },
+    {
+      _id: email, codeHash: { $exists: true }, codeExpiresAt: { $gt: new Date() }, tries: { $lt: MAX_TRIES },
+      $or: [{ fails: { $exists: false } }, { fails: { $lt: MAX_FAILS_PER_DAY } }],
+    },
     { $inc: { tries: 1 } },
     { returnDocument: "after" }
   );
-  if (!doc?.codeHash) return { ok: false };
+  if (!doc?.codeHash) {
+    // A live code whose tries are used up: say so (GrowthValley's "Too many wrong codes").
+    const used = await col().findOne({ _id: email, codeHash: { $exists: true }, tries: { $gte: MAX_TRIES } }, { projection: { _id: 1 } });
+    return used ? { ok: false, reason: "tries" } : { ok: false };
+  }
 
   if (!sameHash(doc.codeHash, digest("code", email, code))) {
+    await col().updateOne({ _id: email }, { $inc: { fails: 1 } });
     if (doc.tries >= MAX_TRIES) {
       await col().updateOne({ _id: email, codeHash: doc.codeHash }, { $unset: { codeHash: "", codeExpiresAt: "" } });
+      return { ok: false, reason: "tries" };
     }
     return { ok: false };
   }

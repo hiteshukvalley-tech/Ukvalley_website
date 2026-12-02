@@ -118,7 +118,7 @@ export default async function HireRolePage({ params }: Props) {
                     ))}
                     <div className="flex items-baseline justify-between gap-4 py-3">
                       <dt className="text-sm text-uk-gray">{ukText("Engagement models")}</dt>
-                      <dd className="whitespace-nowrap font-heading text-base font-bold text-uk-blue">{ukText(r.engagement.length)}</dd>
+                      <dd className="whitespace-nowrap font-heading text-base font-bold text-uk-blue" data-scan-skip="">{r.engagement.length}</dd>
                     </div>
                   </dl>
                 </div>

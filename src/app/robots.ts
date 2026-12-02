@@ -1,9 +1,9 @@
 import type { MetadataRoute } from "next";
 import { SITE_INDEXABLE, SITE_URL } from "@/lib/site-origin";
 
-// The admin isn't listed here (that would advertise it): every /admin response
-// carries an X-Robots-Tag: noindex header from src/proxy.ts, and its pages set
-// robots noindex in their metadata.
+// The admin and HR panels are disallowed here too (their sign-in pages are public anyway); every
+// /admin response also carries an X-Robots-Tag: noindex header from src/proxy.ts.
+const PRIVATE = ["/admin", "/hr$", "/hr/", "/interview/", "/careers/resume/"];
 /**
  * Bots that only fetch a page to build a link preview when someone shares it
  * (WhatsApp and Facebook use facebookexternalhit). They obey robots.txt, so
@@ -22,7 +22,7 @@ export default function robots(): MetadataRoute.Robots {
     return {
       rules: [
         // Interview links are private: no previews for them either.
-        { userAgent: LINK_PREVIEW_BOTS, allow: "/", disallow: "/interview/" },
+        { userAgent: LINK_PREVIEW_BOTS, allow: "/", disallow: PRIVATE },
         { userAgent: "*", disallow: "/" },
       ],
     };
@@ -31,8 +31,8 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: "*",
       allow: "/",
-      // Candidates' private interview links (the pages also say noindex).
-      disallow: "/interview/",
+      // The panels and candidates' private interview links (the pages also say noindex).
+      disallow: PRIVATE,
     },
     sitemap: `${SITE_URL}/sitemap.xml`,
   };

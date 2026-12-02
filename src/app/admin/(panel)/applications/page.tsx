@@ -7,7 +7,8 @@ import { listApplications } from "@/lib/applications-store";
 import { listCareerRolesForAdmin } from "@/lib/careers-store";
 import { todayInIndia } from "@/lib/careers-shared";
 import { formatApplicationDate } from "./application-ui";
-import { RoleStatusBadge, applicantsHref, datesLabel, readDates, roleRows } from "./applications-list";
+import { RoleStatusBadge, applicantsHref, datesLabel, exportRolesOf, readDates, roleRows } from "./applications-list";
+import { ExportApplications } from "@/components/admin/export-applications";
 import { DateBoxes, DateModeSwitch } from "./date-filter";
 import { requireAdmin } from "@/lib/admin-session";
 
@@ -33,8 +34,8 @@ export default async function ApplicationsAdminPage({ searchParams }: Props) {
   if (role?.trim()) redirect(applicantsHref(role.trim(), dates));
 
   const [{ counts, roles, dbError }, careers] = await Promise.all([
-    // Only the counts are used here, so fetch a single row.
-    listApplications({ from: dates.from, to: dates.to, pageSize: 1 }),
+    // Only the counts are used here: no applicants are read.
+    listApplications({ from: dates.from, to: dates.to, withItems: false }),
     // Every job opening, open and past (built-in ones until roles are imported).
     listCareerRolesForAdmin(),
   ]);
@@ -46,7 +47,7 @@ export default async function ApplicationsAdminPage({ searchParams }: Props) {
     <>
       <PageHeader
         title="Job applications"
-        crumbs={[{ label: "Careers", href: "/admin/careers" }, { label: "Applications" }]}
+        crumbs={[{ label: "Job applications" }]}
         description="How many applications each role has received. Pick a date or a date range to count only those days; open a role (or all applicants) to see the people who applied."
       />
 
@@ -82,12 +83,18 @@ export default async function ApplicationsAdminPage({ searchParams }: Props) {
             )}
             {counts.new > 0 && <span className="text-uk-muted"> · {counts.new} new</span>}
           </p>
-          <Link
-            href={applicantsHref("", dates)}
-            className="inline-flex h-9 items-center gap-2 rounded-lg bg-uk-blue px-3 text-sm font-semibold text-uk-white transition-colors hover:bg-uk-blue-bright"
-          >
-            <Users className="h-4 w-4" /> View all applicants
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <ExportApplications
+              roles={exportRolesOf(summary)}
+              filters={dates.from ? { from: dates.from, ...(dates.to ? { mode: "range", to: dates.to } : {}) } : {}}
+            />
+            <Link
+              href={applicantsHref("", dates)}
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-uk-blue px-3 text-sm font-semibold text-uk-white transition-colors hover:bg-uk-blue-bright"
+            >
+              <Users className="h-4 w-4" /> View all applicants
+            </Link>
+          </div>
         </div>
         {summary.length === 0 ? (
           <p className="p-6 text-center text-sm text-uk-muted">No job openings or applications yet.</p>

@@ -1,6 +1,6 @@
 import "server-only";
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
-import { integrationKey } from "@/lib/integration-keys";
+import { ensureGoogleClient, googleClientId, googleClientSecret } from "@/lib/round2/google";
 import { decryptText, encryptText } from "./crypto";
 
 // Google Calendar, through Google's REST API with OAuth 2.0. Server-only.
@@ -18,7 +18,8 @@ const COLLECTION = "aiIntegrations";
 const DOC_ID = "google-calendar";
 const SCOPES = ["https://www.googleapis.com/auth/calendar.events", "openid", "email"];
 
-export const googleConfigured = () => Boolean(integrationKey("GOOGLE_CLIENT_ID") && integrationKey("GOOGLE_CLIENT_SECRET"));
+// The client pasted on Round 2 booking settings comes first, else Site settings → API keys (round2/google.ts).
+export const googleConfigured = () => Boolean(googleClientId() && googleClientSecret());
 
 type IntegrationDoc = {
   _id: string;
@@ -36,7 +37,7 @@ export const redirectUri = (origin: string) => `${origin}/admin/ai-interviews/se
 /** The address that starts the Google sign-in. */
 export function authUrl(origin: string, state: string): string {
   const p = new URLSearchParams({
-    client_id: integrationKey("GOOGLE_CLIENT_ID"),
+    client_id: googleClientId(),
     redirect_uri: redirectUri(origin),
     response_type: "code",
     scope: SCOPES.join(" "),
@@ -50,10 +51,11 @@ export function authUrl(origin: string, state: string): string {
 }
 
 async function tokenRequest(params: Record<string, string>) {
+  await ensureGoogleClient();
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: integrationKey("GOOGLE_CLIENT_ID"), client_secret: integrationKey("GOOGLE_CLIENT_SECRET"), ...params }),
+    body: new URLSearchParams({ client_id: googleClientId(), client_secret: googleClientSecret(), ...params }),
     signal: AbortSignal.timeout(15_000),
   });
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; id_token?: string; error?: string; error_description?: string };
@@ -73,7 +75,7 @@ export async function completeConnection(origin: string, code: string, by: strin
   } catch {}
   await col().updateOne(
     { _id: DOC_ID },
-    { $set: { email, calendarId: "primary", refreshTokenEnc: encryptText(data.refresh_token, "google-oauth"), connectedAt: new Date(), connectedBy: by } },
+    { $set: { email, calendarId: (await getDb().collection<{ _id: string; calendarId?: string }>(COLLECTION).findOne({ _id: "google-calendar-settings" }))?.calendarId || "primary", refreshTokenEnc: encryptText(data.refresh_token, "google-oauth"), connectedAt: new Date(), connectedBy: by } },
     { upsert: true }
   );
   cached = null;
@@ -92,6 +94,7 @@ export async function disconnect() {
 export type CalendarStatus = { configured: boolean; connected: boolean; email?: string; connectedAt?: Date; connectedBy?: string; unreadable?: boolean };
 
 export async function calendarStatus(): Promise<CalendarStatus> {
+  await ensureGoogleClient();
   if (!googleConfigured() || !hasDatabaseUrl()) return { configured: googleConfigured(), connected: false };
   try {
     const doc = await col().findOne({ _id: DOC_ID });
@@ -106,6 +109,7 @@ let cached: { token: string; expires: number; calendarId: string } | null = null
 
 /** A valid access token, or null when Calendar isn't connected. */
 async function accessToken(): Promise<{ token: string; calendarId: string } | null> {
+  await ensureGoogleClient();
   if (!googleConfigured() || !hasDatabaseUrl()) return null;
   if (cached && cached.expires > Date.now() + 60_000) return cached;
   const doc = await col().findOne({ _id: DOC_ID });
@@ -181,4 +185,57 @@ export async function cancelEvent(eventId: string): Promise<void> {
     const data = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     throw new Error(`Google Calendar: ${data.error?.message ?? res.status}`);
   }
+}
+
+// --- Round 2 self-booking (src/lib/round2): an event that only holds a Google Meet link ---------------
+// No guests and sendUpdates=none: the candidate and the interviewer get their own emails with a
+// calendar file from the booking, as GrowthValley does.
+
+type GoogleEvent = { id?: string; hangoutLink?: string; conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[] }; error?: { message?: string } };
+const meetOf = (e: GoogleEvent | null) => e?.hangoutLink || e?.conferenceData?.entryPoints?.find((p) => p.entryPointType === "video")?.uri || "";
+
+async function eventCall(method: string, path: string, body?: unknown): Promise<GoogleEvent | null> {
+  const res = await call(method, path, body);
+  if (res.status === 204) return null;
+  const data = (await res.json().catch(() => ({}))) as GoogleEvent;
+  if (!res.ok) throw new Error(`Google Calendar: ${data.error?.message ?? res.status}`);
+  return data;
+}
+
+/** Creates (or moves) an event with a Google Meet link. Throws when Google gives no Meet link. */
+export async function upsertMeetEvent(e: { eventId?: string; summary: string; description: string; start: Date; end: Date; timeZone: string }): Promise<{ eventId: string; meetLink: string }> {
+  const times = { start: { dateTime: e.start.toISOString(), timeZone: e.timeZone }, end: { dateTime: e.end.toISOString(), timeZone: e.timeZone } };
+  if (e.eventId) {
+    const moved = await eventCall("PATCH", `/${encodeURIComponent(e.eventId)}?conferenceDataVersion=1&sendUpdates=none`, { summary: e.summary, description: e.description, ...times }).catch((err: Error) => {
+      if (/not found|deleted|404|410/i.test(err.message)) return null;
+      throw err;
+    });
+    if (moved?.id && meetOf(moved)) return { eventId: moved.id, meetLink: meetOf(moved) };
+  }
+  const created = await eventCall("POST", "?conferenceDataVersion=1&sendUpdates=none", {
+    summary: e.summary,
+    description: e.description,
+    ...times,
+    conferenceData: { createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: "hangoutsMeet" } } },
+  });
+  let link = meetOf(created);
+  if (!link && created?.id) {
+    // The Meet link can take a moment: read the event once more.
+    await new Promise((r) => setTimeout(r, 1500));
+    link = meetOf(await eventCall("GET", `/${encodeURIComponent(created.id)}`).catch(() => null));
+  }
+  if (!link || !created?.id) {
+    if (created?.id) await deleteMeetEvent(created.id).catch(() => {});
+    throw new Error("Google created the event but no Meet link (is Google Meet allowed for this account?).");
+  }
+  // The moved event had no Meet link, so a new one was made: the old one goes.
+  if (e.eventId && e.eventId !== created.id) await deleteMeetEvent(e.eventId).catch(() => {});
+  return { eventId: created.id, meetLink: link };
+}
+
+/** Deletes a Meet-link event (no emails). An event already gone counts as deleted. */
+export async function deleteMeetEvent(eventId: string): Promise<void> {
+  if (!eventId) return;
+  const res = await call("DELETE", `/${encodeURIComponent(eventId)}?sendUpdates=none`);
+  if (!res.ok && res.status !== 404 && res.status !== 410) throw new Error(`Google Calendar: ${res.status}`);
 }

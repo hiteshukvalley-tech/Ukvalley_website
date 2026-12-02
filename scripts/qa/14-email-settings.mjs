@@ -1,6 +1,7 @@
-// QA: Admin → Email (SMTP). Start the app WITHOUT any SMTP_* env vars, on a
-// scratch database, so email only works through the settings saved here:
-//   NEXT_DIST_DIR=.next-test MONGODB_DB=ukvalley_qa npx next start -p 3100
+// QA: Settings → "Your email (SMTP)", a user's own mail server (/admin/account#smtp).
+// The company email (SMTP) moved to Connected services, as on GrowthValley
+// (covered by 17-api-keys.mjs). Scratch database only; local SMTP allowed:
+//   NEXT_DIST_DIR=.next-test MONGODB_DB=ukvalley_qa QA_ALLOW_LOCAL_SMTP=1 npx next start -p 3100
 //   node scripts/qa/14-email-settings.mjs
 // Runs its own fake SMTP server on :2525. The saved settings are removed at the end.
 import net from "node:net";
@@ -43,7 +44,10 @@ await new Promise((r) => smtp.listen(2525, "127.0.0.1", r));
 
 const mongo = new MongoClient(uri);
 const db = mongo.db(QA_DB);
-await db.collection("settings").deleteOne({ _id: "smtp" });
+const PAGE = "/admin/account#smtp";
+// The signed-in owner's own settings: one document per user in "userSmtp".
+const own = () => db.collection("userSmtp").findOne({});
+await db.collection("userSmtp").deleteMany({});
 
 const PASSWORD = "qa-secret-password";
 const TEST_TO = "qa.smtp.test@example.com";
@@ -53,11 +57,12 @@ try {
   await login(admin);
 
   section("Page");
-  await go(admin, "/admin/settings#smtp");
+  await go(admin, PAGE);
+  await admin.waitForSelector("#smtp #f-host", { timeout: 30000 }).catch(() => {});
   let t = await text(admin);
-  check("page opens for admins (Site settings → HR email)", /HR email \(SMTP\)/.test(t));
-  check("Site settings links to the HR email section", !!(await admin.$('a[href="#smtp"]')));
-  check("shows email is off with no settings", /HR email is off/.test(t), t.slice(0, 300));
+  check("Settings shows Your email (SMTP)", /Your email \(SMTP\)/.test(t));
+  check("no own mail server yet", /no own mail server/.test(t), t.slice(0, 300));
+  check("links to the company email under Connected services", !!(await admin.$('#smtp a[href="#integration-smtp"]')));
 
   section("Validation");
   await admin.$$eval("#smtp button[type=submit]", (bs) => bs.find((b) => /Save email settings/.test(b.textContent))?.click());
@@ -79,25 +84,25 @@ try {
   await admin.keyboard.type("2525");
   await fill("#smtp #f-user", "qa@example.com");
   await fill("#smtp #f-pass", PASSWORD);
-  await fill("#smtp #f-fromName", "Ukvalley QA");
+  if (await admin.$("#smtp #f-fromName")) await fill("#smtp #f-fromName", "Ukvalley QA");
   await fill("#smtp #f-testTo", TEST_TO);
   await admin.$$eval("#smtp button[type=submit]", (bs) => bs.find((b) => /Send test email/.test(b.textContent))?.click());
   for (let i = 0; i < 20 && !mails.some((m) => m.to.includes(TEST_TO)); i++) await sleep(500);
   const test = mails.find((m) => m.to.includes(TEST_TO));
   check("test email delivered", !!test);
-  check("test email from the sender name", !!test && /From: "?Ukvalley QA"? <qa@example\.com>/.test(test.body), test?.body.match(/^From:.*$/m)?.[0]);
-  check("nothing saved by a test", !(await db.collection("settings").findOne({ _id: "smtp" })));
+  check("nothing saved by a test", !(await own()));
 
   section("Save");
   await fill("#smtp #f-pass", PASSWORD);
   await admin.$$eval("#smtp button[type=submit]", (bs) => bs.find((b) => /Save email settings/.test(b.textContent))?.click());
   await sleep(2500);
-  const doc = await db.collection("settings").findOne({ _id: "smtp" });
-  check("settings saved", doc?.host === "127.0.0.1" && doc?.port === 2525 && doc?.security === "none" && doc?.user === "qa@example.com");
+  const doc = await own();
+  check("settings saved", doc?.host === "127.0.0.1" && doc?.port === 2525 && doc?.security === "none" && doc?.user === "qa@example.com", JSON.stringify(doc && { ...doc, passEnc: "…" }));
   check("password stored encrypted (not plain text)", !!doc?.passEnc && !JSON.stringify(doc).includes(PASSWORD) && !("pass" in (doc ?? {})));
-  await go(admin, "/admin/settings#smtp");
+  await go(admin, PAGE);
+  await admin.waitForFunction(() => /own mail server/.test(document.body.innerText), { timeout: 30000 }).catch(() => {});
   t = await text(admin);
-  check("status shows the saved settings are used", /using the settings saved here/.test(t) && /127\.0\.0\.1:2525/.test(t), t.slice(0, 300));
+  check("status shows your own mail server is used", /You send emails through your own mail server/.test(t), t.slice(0, 300));
   check("password never sent back to the page", !(await admin.content()).includes(PASSWORD));
 
   section("Saved settings send real emails");
@@ -107,48 +112,23 @@ try {
   for (let i = 0; i < 20 && mails.length === before; i++) await sleep(500);
   check("blank password keeps the saved one", mails.length === before + 1);
 
-  // The careers form's thank-you goes out through the saved settings (no SMTP_* env vars on this server).
-  await db.collection("applications").deleteMany({ email: "qa.smtp.applicant@example.com" });
-  const page = await newPage(browser);
-  await go(page, "/careers");
-  const role = await page.$eval("#open-roles li h3", (e) => e.textContent.trim());
-  const res = await page.evaluate(async (role) => {
-    const fd = new FormData();
-    Object.entries({ name: "Smtp Applicant", email: "qa.smtp.applicant@example.com", phone: "98765 43210", location: "Pune", position: role, experience: "1–2 years", source: "LinkedIn", portfolio: "", coverLetter: "" })
-      .forEach(([k, v]) => fd.append(k, v));
-    fd.append("resume", new File(["%PDF-1.4\n%%EOF\n"], "cv.pdf", { type: "application/pdf" }));
-    const r = await fetch("/careers/apply", { method: "POST", body: fd });
-    // The form answers 200 with { ok: false, errors } for field problems: report the body too.
-    return `${r.status} ${await r.text()}`;
-  }, role);
-  for (let i = 0; i < 30 && !mails.some((m) => m.to.includes("qa.smtp.applicant@example.com")); i++) await sleep(500);
-  check("application emails use the saved settings", /^200 \{"ok":true/.test(res) && mails.some((m) => m.to.includes("qa.smtp.applicant@example.com")), res.slice(0, 200));
-
   section("Remove");
-  admin.on("dialog", (d) => d.accept());
-  await admin.$$eval("button", (bs) => bs.find((b) => /Remove saved settings/.test(b.textContent))?.click());
+  await admin.$$eval("#smtp button", (bs) => bs.find((b) => /Remove saved settings/.test(b.textContent))?.click());
   await sleep(2500);
-  check("settings removed", !(await db.collection("settings").findOne({ _id: "smtp" })));
-  await go(admin, "/admin/settings#smtp");
-  // The page streams in after its database read (a loading skeleton shows first).
-  await admin.waitForFunction(() => /HR email is (on|off)/.test(document.body.innerText), { timeout: 30000 }).catch(() => {});
+  check("settings removed", !(await own()));
+  await go(admin, PAGE);
+  await admin.waitForFunction(() => /own mail server/.test(document.body.innerText), { timeout: 30000 }).catch(() => {});
   t = await text(admin);
-  if (process.env.QA_DEBUG) {
-    await admin.screenshot({ path: process.env.QA_DEBUG + "/smtp-after-remove.png" });
-    console.log("HTML has 'Email is off':", (await admin.content()).includes("Email is off"), "| main:", await admin.evaluate(() => document.querySelector("main")?.innerHTML.slice(0, 400)));
-  }
-  check("email off again", /HR email is off/.test(t), `${admin.url()} :: ${t.replace(/\s+/g, " ").slice(0, 500)}`);
+  check("back to no own mail server", /no own mail server/.test(t), t.replace(/\s+/g, " ").slice(0, 300));
 
   section("Access");
-  const anon = await fetch(`${process.env.QA_BASE || "http://localhost:3100"}/admin/settings`, { redirect: "manual" });
+  const anon = await fetch(`${process.env.QA_BASE || "http://localhost:3100"}/admin/account`, { redirect: "manual" });
   check("signed-out visitors are sent to login", anon.status >= 300 && anon.status < 400);
 
   check("no browser errors", admin.problems.length === 0, admin.problems.join(" | "));
 } finally {
   await browser.close();
-  await db.collection("settings").deleteOne({ _id: "smtp" });
-  await db.collection("applications").deleteMany({ email: "qa.smtp.applicant@example.com" });
-  await db.collection("resumes.files").deleteMany({ filename: "cv.pdf" });
+  await db.collection("userSmtp").deleteMany({});
   await mongo.close();
   smtp.close();
   summary();

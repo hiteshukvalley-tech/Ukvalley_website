@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/admin-session";
-import { findApplicationByEmail, takeEmailSendSlot } from "@/lib/applications-store";
+import { findApplicationByEmail, getApplication, takeEmailSendSlot } from "@/lib/applications-store";
 import { isEmailStatus } from "@/lib/applications-validation";
 import { STATUS_EMAIL_BODY_MAX, STATUS_EMAIL_SUBJECT_MAX } from "@/lib/application-status-emails";
 import { emailBrand, sendManualEmail, type ManualEmail } from "@/lib/application-emails";
@@ -51,11 +51,14 @@ export async function sendManualEmailAction(_prev: ManualEmailState, formData: F
   if (values.closing.length > STATUS_EMAIL_BODY_MAX) errors.closing = `Closing must be ${STATUS_EMAIL_BODY_MAX} characters or fewer.`;
   if (Object.keys(errors).length) return { status: "error", message: "Please fix the highlighted fields.", errors, values, nonce };
   if (!(await hasMailer(user.id))) {
-    return { status: "error", message: "Email is not set up yet — add your own SMTP in Settings, or an admin can add the HR SMTP in Site settings.", values, nonce };
+    return { status: "error", message: "Email is not set up yet — add your own SMTP in Settings, or HR or an admin can add the company email in Settings → Connected services.", values, nonce };
   }
 
-  // Only applicants can be emailed from the HR mailbox, never any address.
-  const app = await findApplicationByEmail(values.to);
+  // Only applicants can be emailed from the HR mailbox, never any address. Written from an
+  // application page, the email belongs to that application (a repeat applicant has several).
+  const fromId = String(formData.get("applicationId") ?? "").trim().slice(0, 100);
+  const own = fromId ? await getApplication(fromId).catch(() => null) : null;
+  const app = own && own.email.trim().toLowerCase() === values.to ? own : await findApplicationByEmail(values.to);
   if (!app) {
     return { status: "error", message: "Please fix the highlighted fields.", errors: { to: "No application was found from this email address." }, values, nonce };
   }
@@ -77,4 +80,25 @@ export async function sendManualEmailAction(_prev: ManualEmailState, formData: F
   }
   revalidatePath("/admin/email-logs");
   return { status: "sent", message: `Email sent to ${values.to}.`, values, nonce };
+}
+
+export type EmailLogView = {
+  id: string; kind: string; kindLabel: string; to: string; subject: string; applicationId: string; applicantName: string; position: string;
+  status: string; result: "sent" | "failed"; error: string; sentBy: string; body: string; at: string;
+  /** the email's details as [label, value] rows (interview date, mode, venue…) */
+  details: [string, string][];
+};
+
+/** One logged email, for the reader (click a subject in Email logs). */
+export async function readEmailLogAction(id: string): Promise<EmailLogView | { error: string }> {
+  await requireAdmin("applications");
+  const { getEmailLog, emailKindLabel, EMAIL_DETAIL_LABELS } = await import("@/lib/email-logs-store");
+  const log = await getEmailLog(String(id));
+  if (!log) return { error: "Email not found." };
+  return {
+    id: log.id, kind: log.kind, kindLabel: emailKindLabel[log.kind] ?? log.kind, to: log.to, subject: log.subject, applicationId: log.applicationId,
+    applicantName: log.applicantName, position: log.position, status: log.status, result: log.result, error: log.error ?? "", sentBy: log.sentBy,
+    body: log.body ?? "", at: new Date(log.at).toISOString(),
+    details: Object.entries(log.details ?? {}).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [EMAIL_DETAIL_LABELS[k] ?? k, v]),
+  };
 }

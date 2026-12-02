@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import {
   ENV_USER_ID,
@@ -11,9 +11,11 @@ import {
   type SessionUser,
 } from "./admin-auth";
 import { hasDatabaseUrl } from "./db/client";
-import { canUseArea } from "./admin-access";
+import { canUseArea, hrPanelAllows } from "./admin-access";
+import { PANEL_COOKIE } from "./panel-access";
 import { getOwner } from "./owner-password";
 import { getUserDoc } from "./users-store";
+import { ADMIN_PATH_HEADER, loginUrlFor } from "./login-return";
 
 /**
  * The signed-in admin, or null. The cookie proves who signed in; database
@@ -58,15 +60,27 @@ export const getSession = cache(async function getSession(): Promise<SessionUser
  */
 export async function requireAdmin(area?: string): Promise<SessionUser> {
   const session = await getSession();
-  if (!session) redirect("/admin/login");
-  if (area && !canUseArea(session.role, session.access, area)) redirect("/admin?denied=1");
+  // A session the server no longer accepts (password changed, account disabled): back to this
+  // page after signing in again, as on GrowthValley (proxy.ts passes the page's address).
+  if (!session) redirect(loginUrlFor(await currentPanel(), (await headers()).get(ADMIN_PATH_HEADER) ?? ""));
+  if (area && !canUseArea(session.role, session.access, area)) redirect("/admin/no-access");
   return session;
+}
+
+/** The panel this browser signed in to: "hr" after /hr (see PANEL_COOKIE). */
+export async function currentPanel(): Promise<"hr" | "admin"> {
+  return (await cookies()).get(PANEL_COOKIE)?.value === "hr" ? "hr" : "admin";
+}
+
+/** Whether this page is shown in the current panel (the HR panel shows only the hiring sections). */
+export async function panelShows(pathname: string): Promise<boolean> {
+  return (await currentPanel()) !== "hr" || hrPanelAllows(pathname);
 }
 
 /** Requires the given role; editors who try admin-only pages are sent home. */
 export async function requireRole(role: AdminRole): Promise<SessionUser> {
   const session = await requireAdmin();
-  if (role === "admin" && session.role !== "admin") redirect("/admin?denied=1");
+  if (role === "admin" && session.role !== "admin") redirect("/admin/no-access");
   return session;
 }
 

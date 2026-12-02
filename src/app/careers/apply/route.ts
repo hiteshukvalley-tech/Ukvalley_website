@@ -3,14 +3,16 @@ import { after } from "next/server";
 import { hasDatabaseUrl } from "@/lib/db/client";
 import { findOpenCareer } from "@/lib/careers-store";
 import { getSiteSettings } from "@/lib/settings";
-import { checkApplicationLimits, createApplication, markEmailsSent } from "@/lib/applications-store";
+import { checkApplicationLimits, createApplication, markEmailsSent, withEmailLock } from "@/lib/applications-store";
 import { emailBrand, sendApplicationEmails } from "@/lib/application-emails";
 import { API_HOST, API_URL, SITE_HOST, trustedRequestOrigin } from "@/lib/site-origin";
 import { clientIp } from "@/lib/client-ip";
 import { onApplicationCreated } from "@/lib/ai-interview/lifecycle";
 import {
-  ROLE_CLOSED_MESSAGE, RESUME_MAX_BYTES, closedRoleHref, looksLikePdf, readApplication, resumeError, validateApplication, type ApplyResult,
+  ROLE_CLOSED_MESSAGE, RESUME_MAX_BYTES, closedRoleHref, readApplication, resumeError, resumeKind, salaryOf, tidyName, tidyPhone, validateApplication, type ApplyResult,
 } from "@/lib/applications-validation";
+import { OPEN_APPLICATION, isOpenApplication } from "@/lib/careers-shared";
+import { aboveText, inrPer } from "@/lib/salary-fit";
 
 export const dynamic = "force-dynamic";
 
@@ -75,7 +77,7 @@ function sameSite(h: Headers): boolean {
   return local.test(host) && local.test(served);
 }
 
-/** Public Careers application form: details plus a PDF resume. */
+/** Public Careers application form: details plus a resume (PDF or DOCX). */
 export async function POST(request: Request) {
   if (!sameSite(request.headers)) {
     return json({ ok: false, kind: "invalid", errors: { form: "Could not read the form. Please reload the page and try again." } }, 403);
@@ -105,15 +107,22 @@ export async function POST(request: Request) {
 
   const input = readApplication(form);
   const errors = validateApplication(input);
+  // Saved tidy: capitals on a name typed all small or all capital, one format for Indian mobiles.
+  if (!errors.name) input.name = tidyName(input.name);
+  if (!errors.phone) input.phone = tidyPhone(input.phone);
+  if (!errors.location) input.location = tidyName(input.location);
   const file = form.get("resume");
   const resume = typeof file === "string" ? null : file;
   let bytes: Uint8Array | null = null;
+  let kind: { ext: string; mime: string } = { ext: ".pdf", mime: "application/pdf" };
   const fileError = resumeError(resume);
   if (fileError) errors.resume = fileError;
   else {
     bytes = new Uint8Array(await resume!.arrayBuffer());
     // The extension and browser type can be faked; check the file itself.
-    if (!looksLikePdf(bytes)) errors.resume = "That file isn't a valid PDF. Please upload your resume as a PDF.";
+    const k = resumeKind(resume!.name, bytes);
+    if ("error" in k) errors.resume = k.error;
+    else kind = k;
   }
   // Answered with 200: a field message is a normal outcome for a form, and a
   // 4xx would log an error in the visitor's browser console.
@@ -131,28 +140,54 @@ export async function POST(request: Request) {
     // taking applications at once, even from a page or shared link opened while
     // it was still live. The position is also repeated in the email sent to the
     // applicant, so free text is never accepted.
-    const [check, settings] = await Promise.all([findOpenCareer(input.position), getSiteSettings()]);
-    if (check.status === "unavailable") {
+    // "Open application (any role)": no role to look up and no salary range to check (as GrowthValley).
+    const openApp = isOpenApplication(input.position);
+    const [check, settings] = await Promise.all([openApp ? null : findOpenCareer(input.position), getSiteSettings()]);
+    if (check?.status === "unavailable") {
       return json({ ok: false, kind: "unavailable", message: "Applications can't be received right now." }, 503);
     }
-    if (check.status === "closed") {
+    if (check?.status === "closed") {
       return json({ ok: false, kind: "closed", message: ROLE_CLOSED_MESSAGE, redirectTo: closedRoleHref(check.slug) });
     }
-    const match = check.career;
-    input.position = match.role;
+    const match = check?.status === "open" ? check.career : null;
+    input.position = match ? match.role : OPEN_APPLICATION;
 
-    const limit = await checkApplicationLimits(input.email, input.position);
-    if (limit === "duplicate") {
+    // Expected salary against the role's range (as GrowthValley): above the
+    // maximum only with the candidate's "I'm comfortable with up to ₹X".
+    const salary = salaryOf(input, match);
+    if (salary.fit === "above" && match) {
+      refundAttempt(ip);
+      return json({ ok: false, kind: "invalid", errors: { expectedSalary: aboveText(match) } });
+    }
+    const { acceptSalaryCap, ...fields } = input;
+    void acceptSalaryCap;
+    const salaryFields =
+      salary.amount !== null && salary.amount >= 1000
+        ? {
+            expectedSalaryAmount: salary.amount,
+            expectedSalaryPeriod: salary.period,
+            expectedSalary: inrPer(salary.amount, salary.period),
+            ...(salary.fit ? { salaryFit: salary.fit } : {}),
+            ...(salary.fit === "above_accepted" && salary.range ? { salaryCapAccepted: salary.range.max } : {}),
+          }
+        : {};
+
+    // One submission per email at a time: two sent at the same moment can't both pass the duplicate check.
+    const created = await withEmailLock(input.email, async () => {
+      const limit = await checkApplicationLimits(input.email, input.position);
+      if (limit !== "ok") return limit;
+      return createApplication(
+        { ...fields, ...salaryFields, careerSlug: match?.slug ?? null },
+        { bytes: bytes!, name: resume!.name, ext: kind.ext, contentType: kind.mime }
+      );
+    });
+    if (created === "duplicate") {
       return json({ ok: false, kind: "duplicate", message: "You've already applied for this position. Our HR team will be in touch." });
     }
-    if (limit === "limited") {
+    if (created === "limited") {
       return json({ ok: false, kind: "limited", message: "You've sent several applications recently. Please try again later." }, 429);
     }
-
-    const app = await createApplication(
-      { ...input, careerSlug: match.slug },
-      { bytes: bytes!, name: resume!.name }
-    );
+    const app = created;
 
     // Email HR and the applicant after replying, so the visitor isn't kept waiting.
     // The link HR gets: the admin panel's address (API_URL), never one taken from

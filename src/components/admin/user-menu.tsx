@@ -3,16 +3,19 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "@/components/site/intent-link";
 import { usePathname } from "next/navigation";
-import { ChevronDown, LogOut, UserCog, UserRound } from "lucide-react";
+import { ChevronDown, LogOut, UserCog, UserRound, ArrowLeftRight } from "lucide-react";
 import { logoutAction } from "@/app/admin/actions";
+import { confirmLeave, hasUnsavedChanges } from "./leave-guard";
 import { cn } from "@/lib/utils";
 
 const item = "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-uk-body transition-colors hover:bg-uk-surface-2 hover:text-uk-heading";
 
 /** Top-bar account button: the user's name opens a menu with My profile, Settings and Sign out. */
 export function UserMenu({
-  name, email, photo, badge,
+  name, email, photo, badge, switchTo,
 }: {
+  /** admins: a link to the other panel ("hr" = open the HR panel, "admin" = the admin panel) */
+  switchTo?: "hr" | "admin";
   name?: string;
   email: string;
   photo?: string;
@@ -91,7 +94,22 @@ export function UserMenu({
             <Link href="/admin/account" role="menuitem" onClick={() => setOpen(false)} className={item}>
               <UserCog className="h-4 w-4 text-uk-blue" /> Settings
             </Link>
-            <form action={logoutAction}>
+            {switchTo && (
+              // a full page load, so the proxy switches this browser's panel
+              <a href={switchTo === "hr" ? "/hr" : "/admin/login"} role="menuitem" className={item}>
+                <ArrowLeftRight className="h-4 w-4 text-uk-blue" /> {switchTo === "hr" ? "Open the HR panel" : "Open the admin panel"}
+              </a>
+            )}
+            <form
+              action={logoutAction}
+              onSubmit={async (e) => {
+                // Unsaved changes on the page: ask first (as on GrowthValley).
+                if (!hasUnsavedChanges()) return;
+                e.preventDefault();
+                const form = e.currentTarget;
+                if (await confirmLeave()) form.requestSubmit();
+              }}
+            >
               <button type="submit" role="menuitem" className={item}>
                 <LogOut className="h-4 w-4 text-uk-blue" /> Sign out
               </button>

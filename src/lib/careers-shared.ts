@@ -127,9 +127,11 @@ export function slugifyRole(role: string): string {
   const s = role
     .toLowerCase()
     .normalize("NFKD")
+    // accents dropped, not turned into hyphens ("Résumé" -> "resume", as GrowthValley's slugify)
+    .replace(/[̀-ͯ]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 70)
+    .slice(0, 120)
     .replace(/-+$/, "");
   return s || "role";
 }
@@ -146,3 +148,24 @@ export function hasWords(haystack: string, query: string): boolean {
   const text = haystack.toLowerCase();
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => text.includes(w));
 }
+
+/**
+ * The position of an "Open application (any role)" from the Apply form (as GrowthValley's
+ * OPEN_APPLICATION): no job role, no salary-range check. Listed as its own row ("Open" badge),
+ * after the roles.
+ */
+export const OPEN_APPLICATION = "Open application";
+export const isOpenApplication = (position: string | null | undefined) => String(position ?? "").trim().toLowerCase() === OPEN_APPLICATION.toLowerCase();
+
+/**
+ * A role's status, as GrowthValley's jobs: "open" (published, on the live site),
+ * "draft" (hidden) or "closed" (hidden and takes no new applications until it is
+ * published again). Stored as `published` plus an optional `closed` flag.
+ */
+export type JobStatus = "open" | "draft" | "closed";
+
+export const jobStatusOf = (c: { published: boolean; closed?: boolean }): JobStatus =>
+  c.published ? "open" : c.closed ? "closed" : "draft";
+
+/** The status badge text (GrowthValley's PublishedBadge). */
+export const JOB_STATUS_LABELS: Record<JobStatus, string> = { open: "Published", draft: "Draft", closed: "Closed" };

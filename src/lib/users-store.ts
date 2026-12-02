@@ -118,13 +118,15 @@ export async function createUser(input: {
  */
 export async function updateUser(
   id: string,
-  patch: { name: string; role: AdminRole; active: boolean; password?: string; title?: string; access?: string[] }
+  patch: { name: string; role: AdminRole; active: boolean; password?: string; title?: string; access?: string[]; email?: string }
 ): Promise<boolean> {
-  const { password, title, access, ...fields } = patch;
-  const before = await col().findOne({ _id: id }, { projection: { role: 1, access: 1 } });
+  const { password, title, access, email, ...fields } = patch;
+  const before = await col().findOne({ _id: id }, { projection: { role: 1, access: 1, email: 1 } });
   if (!before) return false;
+  // A new sign-in email (an admin changed it): saved lowercased, and their sessions end.
+  const newEmail = email && email.trim().toLowerCase() !== before.email ? email.trim().toLowerCase() : undefined;
   const nextAccess = fields.role === "admin" ? undefined : access;
-  const set: Record<string, unknown> = { ...fields, updatedAt: new Date() };
+  const set: Record<string, unknown> = { ...fields, ...(newEmail ? { email: newEmail } : {}), updatedAt: new Date() };
   const unset: Record<string, ""> = {};
   if (title) set.title = title; else unset.title = "";
   if (nextAccess) set.access = nextAccess; else unset.access = "";
@@ -135,7 +137,7 @@ export async function updateUser(
   if (password) {
     set.passwordHash = await hashPassword(password);
     update.$inc = { sessionVersion: 1 };
-  } else if (!fields.active || accessChanged) {
+  } else if (!fields.active || accessChanged || newEmail) {
     // Disabled users are cut off immediately by the active check; also drop
     // their sessions so re-enabling later doesn't revive an old cookie. New
     // access: their next sign-in gets a cookie with the new section list.

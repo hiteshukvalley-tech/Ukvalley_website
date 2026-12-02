@@ -10,7 +10,7 @@ export default function NewCareerPage() {
     <>
       <PageHeader
         title="Add role"
-        crumbs={[{ label: "Careers", href: "/admin/careers" }, { label: "Add role" }]}
+        crumbs={[{ label: "Job openings", href: "/admin/careers" }, { label: "Add role" }]}
         description="Create a new open role. It is added to the end of the list."
       />
       <CareerForm mode="create" initial={emptyCareerValues()} />

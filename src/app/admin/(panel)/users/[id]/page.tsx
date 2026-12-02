@@ -4,6 +4,7 @@ import { requireRole } from "@/lib/admin-session";
 import { getUser } from "@/lib/users-store";
 import { UserForm } from "../user-form";
 import { effectiveAccess } from "@/lib/admin-access";
+import { formRoleOf } from "@/lib/users-validation";
 import { SmtpSection } from "@/components/admin/smtp/smtp-section";
 
 export const metadata = { title: "Edit user" };
@@ -31,7 +32,7 @@ export default async function EditUserPage({ params }: { params: Promise<{ id: s
         id={user.id}
         isSelf={me.id === user.id}
         initial={{
-          name: user.name, email: user.email, role: user.role, password: "", active: user.active ? "on" : "",
+          name: user.name, email: user.email, role: formRoleOf(user.role, user.access), password: "", active: user.active ? "on" : "",
           title: user.title ?? "",
           // A team member made before per-section access has every section except
           // applicants' and leads' data and AI interviews: tick exactly those, so
@@ -47,7 +48,7 @@ export default async function EditUserPage({ params }: { params: Promise<{ id: s
           testTo={me.email}
           who={user.name}
           title="Email (SMTP) for this user"
-          description={`${user.name}'s own mail server. Status emails and manual emails they send go out through it, from their address. Leave it empty to send through the HR email settings (Site settings). They can also change it themselves in Settings.`}
+          description={`${user.name}'s own mail server. Status emails and manual emails they send go out through it, from their address. Leave it empty to send through the company email (Settings → Connected services). They can also change it themselves in Settings.`}
         />
       </div>
     </>

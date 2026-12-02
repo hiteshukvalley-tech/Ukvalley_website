@@ -1,14 +1,17 @@
 import Link from "@/components/site/intent-link";
+import { readAiFilters } from "@/lib/applications-ai-shared";
 import { CircleAlert } from "lucide-react";
 import { redirect } from "next/navigation";
 import { PageHeader } from "@/components/admin/page-header";
 import { FlashToast } from "@/components/admin/toast";
 import { requireAdmin } from "@/lib/admin-session";
 import { listApplications } from "@/lib/applications-store";
+import { listCareerRolesForAdmin } from "@/lib/careers-store";
+import { hasMailer } from "@/lib/mailer";
 import { todayInIndia } from "@/lib/careers-shared";
 import { APPLICATION_STATUSES, applicationStatusLabel, isApplicationStatus, type ApplicationStatus } from "@/lib/applications-validation";
 import {
-  ApplicationsList, datesLabel, hasColumns, listHref, readColumns, readDates, readListPaging, readView, type ListFilters,
+  ApplicationsList, datesLabel, exportRolesOf, hasColumns, listHref, readColumns, readDates, readListPaging, readView, roleRows, type ListFilters,
 } from "../applications-list";
 
 export const metadata = { title: "Application status" };
@@ -19,6 +22,7 @@ const STATUS_PATH = "/admin/applications/status";
 type Props = {
   searchParams: Promise<{
     q?: string; status?: string; mode?: string; from?: string; to?: string; date?: string; page?: string; per?: string; saved?: string; view?: string;
+    aiMin?: string; aiResult?: string; aiRecording?: string; sort?: string;
     /** the table's column filters (c_name, c_email …) */
     [column: `c_${string}`]: string | undefined;
   }>;
@@ -35,13 +39,13 @@ const chip = (active: boolean) =>
  * buttons. Picking one lists its applicants below, as cards or a table.
  */
 export default async function ApplicationStatusPage({ searchParams }: Props) {
-  await requireAdmin("applications");
+  const me = await requireAdmin("applications");
   const sp = await searchParams;
   const { q = "", status = "all", page: pageParam, per, saved } = sp;
 
   const dates = readDates(sp);
   const view = readView(sp.view);
-  // 28 cards per page in the Grid (full rows), 25 rows in the Table.
+  // 25 per page by default in both views (rows per page: 25 / 50 / 100).
   const { page, pageSize } = readListPaging(view, pageParam, per);
   const keep: Record<string, string> = {};
   if (view === "table") keep.view = "table";
@@ -55,25 +59,28 @@ export default async function ApplicationStatusPage({ searchParams }: Props) {
     dates,
     pageSize,
     columns,
+    ai: readAiFilters(sp),
   };
 
-  const { items, total, counts, dbError } = await listApplications({
-    status: filters.status, q, from: dates.from, to: dates.to, columns, page, pageSize,
-  });
+  const [{ items, total, counts, roles, dbError }, careers, canEmail] = await Promise.all([
+    listApplications({ lean: true, status: filters.status, q, from: dates.from, to: dates.to, columns, page, pageSize, ai: filters.ai, sort: filters.ai?.sort }),
+    listCareerRolesForAdmin(),
+    hasMailer(me.id),
+  ]);
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
   if (total > 0 && page > pages) redirect(listHref(filters, { page: pages }));
 
   const statusHref = (s: ApplicationStatus | "all") => listHref(filters, { status: s, page: 1 });
   const picked = filters.status;
+  const hiddenCount = APPLICATION_STATUSES.filter((s) => s !== picked && counts[s] === 0).length;
 
   return (
     <>
       <PageHeader
         title="Application status"
         crumbs={[
-          { label: "Careers", href: "/admin/careers" },
-          { label: "Applications", href: "/admin/applications" },
+          { label: "Job applications", href: "/admin/applications" },
           { label: "Application status" },
         ]}
         description="How many applications are at each hiring stage. Pick a status to see its applicants below, as cards or a table."
@@ -97,7 +104,8 @@ export default async function ApplicationStatusPage({ searchParams }: Props) {
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
-          {(["all", ...APPLICATION_STATUSES] as const).map((k) => {
+          {/* Statuses with nobody in them are hidden (QA: all 15 showed at 0); "All" and the picked one always show. */}
+          {(["all", ...APPLICATION_STATUSES] as const).filter((k) => k === "all" || k === picked || counts[k] > 0).map((k) => {
             const active = picked === k;
             return (
               <Link key={k} href={statusHref(k)} aria-current={active ? "page" : undefined} className={chip(active)}>
@@ -107,6 +115,11 @@ export default async function ApplicationStatusPage({ searchParams }: Props) {
             );
           })}
         </div>
+        {hiddenCount > 0 && (
+          <p className="mt-2 px-1 text-xs text-uk-muted">
+            {hiddenCount} other {hiddenCount === 1 ? "status has" : "statuses have"} no applications{dates.from ? " on these dates" : ""} and {hiddenCount === 1 ? "is" : "are"} hidden.
+          </p>
+        )}
       </nav>
 
       <ApplicationsList
@@ -121,6 +134,8 @@ export default async function ApplicationStatusPage({ searchParams }: Props) {
         view={view}
         viewSwitch
         statusTabs={false}
+        canEmail={canEmail}
+        exportRoles={exportRolesOf(roleRows(roles, careers))}
       />
     </>
   );

@@ -10,6 +10,7 @@ import {
 } from "./actions";
 import { toast } from "@/components/admin/toast";
 import { confirmDialog } from "@/components/admin/confirm-dialog";
+import { JOB_STATUS_LABELS, type JobStatus } from "@/lib/careers-shared";
 
 export type CareerItem = {
   slug: string;
@@ -20,6 +21,8 @@ export type CareerItem = {
   experience: string;
   posted: string;
   published: boolean;
+  /** "open" (published), "draft" or "closed" */
+  status: JobStatus;
 };
 
 const btn =
@@ -42,15 +45,15 @@ function RowActions({ slug, name, published }: { slug: string; name: string; pub
         {pending && <Loader2 className="h-4 w-4 animate-spin text-uk-muted" aria-label="Working" />}
         {published && (
           <>
-            {/* The link to share: opens this role's application form while the
-                role is published, and the Careers page ("closed") once it isn't. */}
+            {/* The link to share (as GrowthValley): the role's job page, with its
+                Apply button, while the role is published. */}
             <button
               type="button"
               className={btn}
               aria-label={`Copy the apply link for ${name}`}
               title="Copy apply link to share"
               onClick={async () => {
-                const url = `${SITE_URL}/careers/${slug}?apply=1`;
+                const url = `${SITE_URL}/careers/${slug}`;
                 try {
                   await navigator.clipboard.writeText(url);
                   toast.success("Apply link copied. It works while the role is published.");
@@ -119,16 +122,18 @@ export function CareerList({ initial, locked }: { initial: CareerItem[]; locked:
               </Link>
               <span
                 className={
-                  p.published
+                  p.status === "open"
                     ? "rounded-full bg-emerald-500/15 px-2 py-0.5 text-[0.7rem] font-semibold text-emerald-700 dark:text-emerald-300"
-                    : "rounded-full bg-uk-surface-3 px-2 py-0.5 text-[0.7rem] font-semibold text-uk-muted"
+                    : p.status === "closed"
+                      ? "rounded-full bg-uk-surface-3 px-2 py-0.5 text-[0.7rem] font-semibold text-uk-heading"
+                      : "rounded-full bg-uk-surface-3 px-2 py-0.5 text-[0.7rem] font-semibold text-uk-muted"
                 }
               >
-                {p.published ? "Published" : "Draft"}
+                {JOB_STATUS_LABELS[p.status]}
               </span>
             </div>
             <p className="mt-0.5 truncate text-xs text-uk-muted">
-              {p.type} · {p.mode} · {p.location} · {p.experience} · Posted {p.posted}
+              {[p.type, p.mode, p.location || "India", p.experience, p.posted && `Posted ${p.posted}`].filter(Boolean).join(" · ")}
             </p>
           </div>
           <RowActions slug={p.slug} name={p.title} published={p.published} />

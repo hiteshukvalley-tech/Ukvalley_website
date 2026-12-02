@@ -8,7 +8,7 @@ import { BASE, check, go, launch, login, newPage, section, sleep, summary, text 
 
 const browser = await launch();
 const stamp = Date.now();
-const SAVE = "form[novalidate] button[type=submit]";
+const SAVE = "form[novalidate]:not([role=search]) button[type=submit]";
 const save = (page) =>
   Promise.all([page.waitForNavigation({ waitUntil: "networkidle2", timeout: 30000 }).catch(() => {}), page.click(SAVE)]);
 

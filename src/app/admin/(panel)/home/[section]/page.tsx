@@ -21,11 +21,28 @@ export async function generateMetadata({ params }: PageProps<"/admin/home/[secti
 export default async function HomeSectionPage({ params }: PageProps<"/admin/home/[section]">) {
   await requireAdmin("home");
   const key = canonicalSectionKey((await params).section);
+  // Unknown addresses 404 before any database read: notFound() thrown after an
+  // await here leaves the streamed admin page (loading.tsx) hanging forever.
+  if (!isCustomKey(key) && !isHomeSectionKey(key)) notFound();
   const { page, updated, dbError } = await getHomeForAdmin();
 
   const customSection = isCustomKey(key) ? page.custom.find((c) => c.id === key) : undefined;
   const builtIn = isHomeSectionKey(key) ? homeSectionDef(key) : undefined;
-  if (!customSection && !builtIn) notFound();
+  if (!customSection && !builtIn) {
+    // A custom section that was deleted (or never existed): say so in the page.
+    return (
+      <>
+        <PageHeader title="Section not found" crumbs={[{ label: "Home page", href: "/admin/home" }, { label: "Not found" }]} />
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-uk-line bg-uk-card px-4 py-3 text-sm text-uk-body">
+          <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-uk-muted" />
+          <span>
+            This section can&apos;t be found. It may have been deleted.{" "}
+            <Link href="/admin/home" className="font-semibold text-uk-blue hover:text-uk-blue-bright">Back to all sections</Link>
+          </span>
+        </div>
+      </>
+    );
+  }
 
   const def = customSection ? CUSTOM_SECTION_DEF : builtIn!;
   const label = customSection ? customSection.values.adminName || "Custom section" : def.label;

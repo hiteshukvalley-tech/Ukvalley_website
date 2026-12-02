@@ -1,16 +1,17 @@
 import Link from "@/components/site/intent-link";
+import { AutoSubmitSelect } from "@/components/admin/auto-submit-select";
 import { CircleAlert, FileUser, Plus, Recycle, Search } from "lucide-react";
 import { PageHeader } from "@/components/admin/page-header";
 import { Pagination } from "@/components/admin/pagination";
 import { ReorderScope } from "@/components/admin/sortable-rows";
 import { paginate } from "@/lib/pagination";
 import { listCareersForAdmin } from "@/lib/careers-store";
-import { formatExperience, formatPostedDate } from "@/lib/careers-shared";
+import { formatExperience, formatPostedDate, jobStatusOf } from "@/lib/careers-shared";
 import { ImportButton } from "./import-button";
 import { CareerList } from "./sortable-list";
 import { FlashToast } from "@/components/admin/toast";
 
-export const metadata = { title: "Careers" };
+export const metadata = { title: "Job openings" };
 export const dynamic = "force-dynamic";
 
 type Props = { searchParams: Promise<{ page?: string; per?: string; q?: string; status?: string; saved?: string }> };
@@ -21,21 +22,36 @@ export default async function CareersAdminPage({ searchParams }: Props) {
 
   const needle = q.trim().toLowerCase();
   const filtered = items.filter((c) => {
-    if (status === "published" && !c.published) return false;
-    if (status === "draft" && c.published) return false;
+    const st = jobStatusOf(c);
+    if (status === "published" && st !== "open") return false;
+    if (status === "draft" && st !== "draft") return false;
+    if (status === "closed" && st !== "closed") return false;
     return !needle || `${c.role} ${c.slug} ${c.location} ${c.type} ${c.mode}`.toLowerCase().includes(needle);
   });
   // Reordering only makes sense against the full list, so lock it while filtering.
   const filtering = Boolean(needle) || status !== "all";
-  const drafts = items.filter((c) => !c.published).length;
+  const drafts = items.filter((c) => jobStatusOf(c) === "draft").length;
+  const closed = items.filter((c) => jobStatusOf(c) === "closed").length;
+  // Only published roles are "open" (on the live site, counted on the dashboard); drafts and
+  // closed roles are counted apart, in the header and in the footer (QA #7: "Showing all 8 open
+  // roles" counted drafts too).
+  const open = items.length - drafts - closed;
+  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const shown = { open: 0, draft: 0, closed: 0 };
+  for (const c of filtered) shown[jobStatusOf(c)]++;
+  const footerNoun =
+    status === "published" ? (filtered.length === 1 ? "open role" : "open roles")
+    : status === "draft" ? (filtered.length === 1 ? "draft" : "drafts")
+    : status === "closed" ? (filtered.length === 1 ? "closed role" : "closed roles")
+    : `${filtered.length === 1 ? "role" : "roles"}: ${[`${shown.open} open`, ...(shown.draft ? [plural(shown.draft, "draft")] : []), ...(shown.closed ? [`${shown.closed} closed`] : [])].join(", ")}`;
 
   const view = paginate(filtered, pageParam, per);
 
   return (
     <>
       <PageHeader
-        title="Careers"
-        crumbs={[{ label: "Careers" }]}
+        title="Job openings"
+        crumbs={[{ label: "Job openings" }]}
         description="Open roles listed on /careers and the Team page, in this order. Drag rows to reorder. Draft roles are hidden from the live site."
         action={
           <div className="flex flex-wrap gap-2">
@@ -62,10 +78,12 @@ export default async function CareersAdminPage({ searchParams }: Props) {
       />
 
       {saved === "created" && <FlashToast message="Role created. The live site is updating." />}
+      {saved === "created-ai" && <FlashToast message="Role created. The empty description fields were written by AI: open the role to review them." />}
       {dbError && (
         <div role="alert" className="mb-6 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
           <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>Could not read open roles ({dbError}). Changes will not save until the database is connected.</span>
+          <span className="flex-1">Could not read open roles ({dbError}). Changes will not save until the database is connected.</span>
+          <Link href="/admin/careers" className="text-sm font-semibold underline">Try again</Link>
         </div>
       )}
 
@@ -94,7 +112,7 @@ export default async function CareersAdminPage({ searchParams }: Props) {
             </label>
             <label>
               <span className="sr-only">Filter by status</span>
-              <select
+              <AutoSubmitSelect
                 name="status"
                 defaultValue={status}
                 className="h-10 rounded-lg border border-input bg-transparent px-3 text-sm outline-none focus-visible:border-ring"
@@ -102,10 +120,11 @@ export default async function CareersAdminPage({ searchParams }: Props) {
                 <option value="all">All statuses</option>
                 <option value="published">Published</option>
                 <option value="draft">Draft</option>
-              </select>
+                <option value="closed">Closed</option>
+              </AutoSubmitSelect>
             </label>
             <button type="submit" className="h-10 rounded-lg border border-uk-line px-4 text-sm font-medium text-uk-body transition-colors hover:bg-uk-surface-2 hover:text-uk-heading">
-              Apply
+              Search
             </button>
             {filtering && (
               <Link href="/admin/careers" className="text-sm text-uk-muted hover:text-uk-heading">Clear</Link>
@@ -113,7 +132,9 @@ export default async function CareersAdminPage({ searchParams }: Props) {
           </form>
 
           <p className="border-b border-uk-line px-4 py-2 text-xs text-uk-muted">
-            {filtered.length} of {items.length} open roles{drafts > 0 ? ` · ${drafts} draft${drafts === 1 ? "" : "s"}` : ""}
+            {/* Drafts and closed roles are not "open": counted apart (QA: "8 of 8 open roles · 3 drafts"). */}
+            {plural(open, "open role")} on the live site{drafts > 0 ? ` · ${plural(drafts, "draft")} (not live)` : ""}{closed > 0 ? ` · ${closed} closed` : ""}
+            {filtering ? ` · ${filtered.length} of ${plural(items.length, "role")} match` : ""}
           </p>
 
           {filtered.length === 0 ? (
@@ -123,7 +144,7 @@ export default async function CareersAdminPage({ searchParams }: Props) {
             <ReorderScope all={items.map((x) => x.slug)} start={view.start}>
             <CareerList
               // Re-mount from fresh server data after any save/refresh.
-              key={view.slice.map((c) => `${c.slug}:${c.published}:${c.role}`).join("|")}
+              key={view.slice.map((c) => `${c.slug}:${jobStatusOf(c)}:${c.role}`).join("|")}
               locked={filtering}
               initial={view.slice.map((c) => ({
                 slug: c.slug,
@@ -134,10 +155,11 @@ export default async function CareersAdminPage({ searchParams }: Props) {
                 experience: formatExperience(c.experienceMin, c.experienceMax),
                 posted: formatPostedDate(c.postedAt),
                 published: c.published,
+                status: jobStatusOf(c),
               }))}
             />
             </ReorderScope>
-            <Pagination total={view.total} page={view.page} pageSize={view.pageSize} noun="open roles" />
+            <Pagination total={view.total} page={view.page} pageSize={view.pageSize} noun={footerNoun} />
             </>
           )}
         </section>

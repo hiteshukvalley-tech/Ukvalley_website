@@ -2,8 +2,8 @@
 //
 //   apply on the careers form → interview created and scheduled → invitation email
 //   → HR reschedules through the REST API → candidate opens the link in Chrome with a
-//   fake camera and microphone → consent, device check, spoken interview (typed),
-//   timed test, submit → recording stored → mock AI evaluation → normalized model
+//   fake camera and microphone → welcome, consent (per item), device check, rules,
+//   spoken interview (typed), timed test → completes by itself → recording stored → mock AI evaluation → normalized model
 //   collections written → HR REST API: list, detail, dashboard, compare,
 //   recordings (playback), notifications, calendar, decision, override, audit
 //   → access checks (signed out, cross-site).
@@ -19,7 +19,7 @@
 import net from "node:net";
 import puppeteer from "puppeteer-core";
 import { MongoClient } from "mongodb";
-import { BASE, OWNER, check, launch, login, newPage, section, sleep, summary } from "./lib.mjs";
+import { BASE, OWNER, userGesture, check, launch, login, newPage, section, sleep, summary } from "./lib.mjs";
 
 const QA_URI = process.env.QA_MONGODB_URI || "mongodb://127.0.0.1:27099";
 const QA_DB = process.env.QA_DB || "ukvalley_ai_qa";
@@ -116,7 +116,7 @@ try {
   const fd = new FormData();
   const fields = {
     name: "Asha QA Rao", email, phone: "+91 98000 00000", location: "Pune", position: "Senior React / Next.js Engineer",
-    experience: "4–6 years", source: "LinkedIn", currentCompany: "Acme Software", skills: "React, Next.js, Node.js, MongoDB",
+    experience: "4–6 years", source: "LinkedIn", noticePeriod: "30 days", expectedSalary: "10000", currentCompany: "Acme Software", skills: "React, Next.js, Node.js, MongoDB",
     education: "B.E. Computer Engineering", timeZone: "Asia/Kolkata", coverLetter: "",
   };
   for (const [k, v] of Object.entries(fields)) fd.append(k, v);
@@ -209,15 +209,32 @@ try {
   }, re.source);
   const bodyText = () => cand.evaluate(() => document.body.innerText);
   check("welcome screen shows the candidate and the position", /Hello Asha/.test(await bodyText()) && /Senior React/.test(await bodyText()));
-  check("Start is disabled before consent and device check", await cand.evaluate(() => [...document.querySelectorAll("button")].find((b) => /Start interview/.test(b.textContent))?.disabled === true));
-
+  // Steps (portal.tsx): Welcome → Consent (each item) → Device check → Ready (rules) → Start.
+  check("no Start button before consent and the device check", await cand.evaluate(() => ![...document.querySelectorAll("button")].some((b) => /Start interview/.test(b.textContent))));
+  await clickText(/^\s*Continue/);
+  check("consent step: every item must be ticked", !!(await until(async () => /Recording and privacy/.test(await bodyText()) && /Tick every item to continue/.test(await bodyText()), 10_000, 300)));
   for (const box of await cand.$$("fieldset input[type=checkbox]")) await box.click();
-  await clickText(/^I agree$/);
-  check("consent saved", !!(await until(async () => /consent is saved/i.test(await bodyText()), 10_000, 300)));
-  await clickText(/Turn on camera and microphone/);
-  check("camera preview and microphone level work (fake devices)", !!(await until(async () => /Microphone works/i.test(await bodyText()), 20_000, 300)));
+  await clickText(/I agree, continue/);
+  check("consent saved: device check shown", !!(await until(async () => /Check your camera and microphone/.test(await bodyText()), 10_000, 300)));
+  // Continue is enabled once the camera shows a picture and the microphone hears something (fake devices beep).
+  // Like a candidate (and suite 18): press "Try again" when the first check doesn't pass; never "Continue interview".
+  const continueReady = () => cand.evaluate(() => [...document.querySelectorAll("button")].some((b) => /^\s*Continue\b/.test(b.textContent) && !/interview/i.test(b.textContent) && !b.disabled));
+  await clickText(/Allow camera and microphone/);
+  await userGesture(cand);
+  let deviceOk = await until(continueReady, 20_000, 300);
+  for (let n = 0; !deviceOk && n < 3; n++) {
+    await clickText(/Try again|Allow camera and microphone/);
+    await userGesture(cand);
+    deviceOk = await until(continueReady, 10_000, 300);
+  }
+  check("camera preview and microphone level work (fake devices)", !!deviceOk && /Microphone level/.test(await bodyText()));
+  await cand.evaluate(() => [...document.querySelectorAll("button")].find((b) => /^\s*Continue\b/.test(b.textContent) && !/interview/i.test(b.textContent) && !b.disabled)?.click());
+  check("device check saved: the rules are shown", !!(await until(async () => /Interview rules/.test(await bodyText()), 15_000, 300)));
+  check("Start is disabled until the rules are accepted", await cand.evaluate(() => [...document.querySelectorAll("button")].find((b) => /Start interview/.test(b.textContent))?.disabled === true));
+  await cand.click("#agree-rules");
   await clickText(/Start interview/);
-  check("interview started: first question shown", !!(await cand.waitForSelector("#answer", { timeout: 60_000 }).catch(() => null)));
+  // The questions are written in the background ("Preparing your interview…").
+  check("interview started: first question shown", !!(await cand.waitForSelector("#answer", { timeout: 90_000 }).catch(() => null)));
 
   // While the candidate is answering, HR can't swap the link from under them.
   const midRe = await api("PUT", `/admin/api/ai-interviews/${id}/reschedule`, { startsAt: new Date(Date.now() + 3600_000).toISOString() });
@@ -228,12 +245,17 @@ try {
 
   let answered = 0;
   for (let n = 0; n < 20; n++) {
-    const phase = await cand.evaluate(() => (document.querySelector("#answer") ? "q" : /Start the test/.test(document.body.innerText) ? "test" : /Submit interview/.test(document.body.innerText) ? "finish" : "other"));
-    if (phase !== "q") break;
+    // A follow-up or the next question may take a moment ("Preparing the next question…").
+    await until(async () => cand.evaluate(() => !!document.querySelector("#answer") || /Start the test|Saving your interview|Interview completed/.test(document.body.innerText)), 30_000, 300);
+    const phase = await cand.evaluate(() => (document.querySelector("#answer") ? "q" : /Start the test/.test(document.body.innerText) ? "test" : "other"));
+    if (phase !== "q") {
+      if (process.env.QA_DEBUG) console.log("    [portal screen]", (await bodyText()).replace(/\s+/g, " ").slice(0, 600));
+      break;
+    }
     const before = await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "");
     await cand.type("#answer", "I built a React and Next.js dashboard used by many customers; I used hooks, server rendering and MongoDB indexes.");
     await clickText(/Submit answer/);
-    await until(async () => (await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "")) !== before, 30_000, 300);
+    await until(async () => (await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "")) !== before || !(await cand.$("#answer")), 30_000, 300);
     answered++;
   }
   check("answered every spoken question", answered >= 6, `${answered} answered`);
@@ -242,11 +264,12 @@ try {
     await cand.waitForSelector("input[type=radio]", { timeout: 20_000 });
     await cand.evaluate(() => document.querySelectorAll("fieldset").forEach((f) => f.querySelector("input[type=radio]")?.click()));
     await clickText(/Submit test/);
-    check("timed test submitted", !!(await until(async () => /Submit interview/.test(await bodyText()), 20_000, 300)));
+    check("timed test submitted", !!(await until(async () => /Saving your interview|Interview completed/.test(await bodyText()), 20_000, 300)));
   } else check("timed test shown", false);
 
-  await clickText(/Submit interview/);
-  check("completion screen", !!(await until(async () => /interview is complete/i.test(await bodyText()), 120_000, 500)));
+  // No "Submit interview" button any more: the interview completes by itself after the test.
+  check("no Submit interview button", !(await bodyText()).includes("Submit interview"));
+  check("completion screen", !!(await until(async () => /Interview completed/.test(await bodyText()), 180_000, 500)));
   check("recording chunks uploaded while the interview ran", uploads.length > 0 && uploads.every((x) => x === 200), `statuses: ${uploads.join(",") || "none"}`);
   check("no script errors in the portal", candProblems.length === 0, candProblems.join(" | "));
 
@@ -346,6 +369,13 @@ try {
   check("shortlist decision", dec.status === 200);
   const app = await db.collection("applications").findOne({ _id: s.applicationId });
   check("application moved to Shortlisted", app?.status === "shortlisted", app?.status);
+  // Decisions are now one of three (Next round / On hold / Not selected): "shortlist" from the API becomes Next round.
+  const decided = await db.collection("aiInterviews").findOne({ _id: id });
+  check("the decision in force is Next round (hr.current)", decided?.hr?.current?.decision === "next_round", JSON.stringify(decided?.hr?.current ?? null));
+  const hold = await api("PUT", `/admin/api/ai-interviews/${id}/decision`, { decision: "hold", note: "QA hold" });
+  const held = await db.collection("aiInterviews").findOne({ _id: id });
+  check("On hold replaces it (one decision at a time)", hold.status === 200 && held?.hr?.current?.decision === "hold", `${hold.status} ${held?.hr?.current?.decision}`);
+  await api("PUT", `/admin/api/ai-interviews/${id}/decision`, { decision: "shortlist", note: "QA shortlist again" });
   await sleep(1500);
   const rv = await db.collection("aiHrInterviewReviews").findOne({ _id: id });
   check("HRInterviewReviews: decision and override synced", rv?.latestDecision?.kind === "shortlist" && rv?.recommendationOverride === "hold");
@@ -558,7 +588,7 @@ try {
   check("the recording player knows its length and can seek", seek.ok, JSON.stringify(seek));
   await admin.goto(BASE + "/admin/ai-interviews/settings", { waitUntil: "networkidle2" });
   const settingsText = await admin.evaluate(() => document.body.innerText);
-  check("settings offer must-ask questions and candidate-picked times", /Must-ask questions/.test(settingsText) && /Candidate may pick a new time/.test(settingsText));
+  check("settings offer HR's own questions and candidate-picked times", /HR's own questions/.test(settingsText) && /Candidate may pick a new time/.test(settingsText));
   check("settings page shows the data models panel", /Data models/.test(settingsText) && /aiInterviewEvaluations/.test(settingsText));
   await admin.goto(BASE + "/admin/users/new", { waitUntil: "networkidle2" });
   check("user form offers HR team access", /Use HR team access/.test(await admin.evaluate(() => document.body.innerText)));

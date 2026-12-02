@@ -7,7 +7,8 @@ import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/admin/password-input";
 import { AdminSelect } from "@/components/admin/admin-select";
 import { useResultToast } from "@/components/admin/toast";
-import { KEY_DEFS, KEY_GROUPS, type KeyDef, type KeyGroup, type KeyStatus } from "@/lib/integration-keys-shared";
+import { AI_SECTION_KEYS, KEY_DEFS, KEY_GROUPS, type KeyDef, type KeyGroup, type KeyStatus } from "@/lib/integration-keys-shared";
+import { SET_KEY_NAMES } from "@/lib/integration-keys-sets-shared";
 import { saveKeysAction, testKeysAction, type KeysState } from "./actions";
 
 const SOURCE: Record<KeyStatus["source"], { label: string; cls: string }> = {
@@ -17,13 +18,10 @@ const SOURCE: Record<KeyStatus["source"], { label: string; cls: string }> = {
   none: { label: "Not set", cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300" },
 };
 
-const TESTABLE: Partial<Record<KeyGroup, "claude" | "speech" | "google" | "whatsapp" | "recordings">> = {
-  claude: "claude",
-  speech: "speech",
-  google: "google",
-  whatsapp: "whatsapp",
-  recordings: "recordings",
-};
+// The other services are tested per saved set (Connected services, sets-section.tsx).
+const TESTABLE: Partial<Record<KeyGroup, "claude">> = { claude: "claude" };
+/** The single values this form edits: everything not kept in saved sets or in Settings → AI assistant. */
+const shown = (d: KeyDef) => !AI_SECTION_KEYS.includes(d.name) && !SET_KEY_NAMES.includes(d.name);
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "");
 
@@ -39,17 +37,23 @@ export function KeysForm({ statuses }: { statuses: KeyStatus[] }) {
   return (
     // Remounted after each save (key), so the boxes show what is saved now and secret boxes are empty again.
     <form key={state.nonce ?? 0} action={action} className="space-y-6" autoComplete="off">
-      {KEY_GROUPS.map((g) => (
+      {KEY_GROUPS.filter((g) => KEY_DEFS.some((d) => d.group === g.key && shown(d))).map((g) => (
         <section key={g.key} className="rounded-2xl border border-uk-line bg-uk-card p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="max-w-2xl">
-              <h2 className="font-heading text-lg font-semibold text-uk-heading">{g.title}</h2>
-              <p className="mt-1 text-sm text-uk-muted">{g.description}</p>
+              <h2 className="font-heading text-lg font-semibold text-uk-heading">{g.key === "recordings" ? "Recording encryption key" : g.title}</h2>
+              <p className="mt-1 text-sm text-uk-muted">{g.key === "recordings" ? "Every recording is encrypted before it is stored. Where recordings are kept is under Interview recordings above." : g.description}</p>
             </div>
             {TESTABLE[g.key] && <TestButton service={TESTABLE[g.key]!} />}
           </div>
+          {g.key === "claude" && (
+            <p className="mt-3 rounded-lg border border-uk-line bg-uk-surface px-3 py-2 text-sm text-uk-body">
+              The Claude API keys (several can be saved, one in use, with automatic fallback) and the model are under{" "}
+              <a href="/admin/account#ai" className="font-semibold text-uk-blue hover:underline">Settings → AI assistant</a>.
+            </p>
+          )}
           <div className="mt-5 grid gap-6 lg:grid-cols-2">
-            {KEY_DEFS.filter((d) => d.group === g.key).map((d) => (
+            {KEY_DEFS.filter((d) => d.group === g.key && shown(d)).map((d) => (
               <KeyField key={d.name} def={d} status={byName.get(d.name)!} error={errors[d.name]} />
             ))}
           </div>
@@ -62,7 +66,7 @@ export function KeysForm({ statuses }: { statuses: KeyStatus[] }) {
           disabled={saving}
           className="inline-flex h-10 items-center gap-2 rounded-lg bg-uk-blue px-5 text-sm font-semibold text-uk-white transition-colors hover:bg-uk-blue-bright disabled:opacity-60"
         >
-          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} {saving ? "Saving…" : "Save keys"}
+          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} {saving ? "Saving…" : "Save settings"}
         </button>
         <p className="text-xs text-uk-muted">
           Secret boxes are always empty: type a value only to add or replace one. Changes are used at once, with no restart.
@@ -158,7 +162,7 @@ function KeyField({ def, status, error }: { def: KeyDef; status: KeyStatus; erro
   );
 }
 
-function TestButton({ service }: { service: "claude" | "speech" | "google" | "whatsapp" | "recordings" }) {
+function TestButton({ service }: { service: "claude" }) {
   const [pending, start] = useTransition();
   const [result, setResult] = useState<KeysState>({});
   useResultToast(result);

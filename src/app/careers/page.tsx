@@ -137,6 +137,7 @@ export default async function CareersPage() {
           // With no open roles, the apply buttons become an email to HR.
           hrEmail={settings.hr.email}
           processes={Object.fromEntries(careers.map((c) => [c.role, c.hiringProcess]))}
+          salaries={Object.fromEntries(careers.flatMap((x) => (x.salaryMax || x.salary ? [[x.role, { salary: x.salary, salaryMin: x.salaryMin ?? null, salaryMax: x.salaryMax ?? null, salaryPeriod: x.salaryPeriod }]] : [])))}
         >
         {/* Hero over a photo of the team, with the open roles right below it.
             Always dark (the `dark` class), like the other page heroes; the photo
@@ -187,6 +188,7 @@ export default async function CareersPage() {
                     slug: c.slug,
                     role: c.role,
                     summary: c.summary,
+                    ...(c.short ? { short: c.short } : {}),
                     location: c.location,
                     type: c.type,
                     mode: c.mode,
@@ -319,7 +321,7 @@ export default async function CareersPage() {
               <Reveal staggerChildren className="mt-10 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
                 {steps.map((st, i) => (
                   <div key={st.title} className="flex flex-col gap-2 rounded-2xl border border-uk-line bg-uk-card p-6">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-uk-blue font-heading text-sm font-bold text-uk-white">{i + 1}</span>
+                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-uk-blue font-heading text-sm font-bold text-uk-white" data-scan-skip="">{i + 1}</span>
                     <h3 className="font-heading text-lg font-bold text-uk-heading">{ukText(st.title)}</h3>
                     <p className="text-sm leading-relaxed text-uk-gray">{ukText(st.desc)}</p>
                   </div>

@@ -49,11 +49,10 @@ const cachedHasAny = unstable_cache(async () => (await col().estimatedDocumentCo
 export async function getServices(): Promise<Service[]> {
   if (!hasDatabaseUrl()) return builtInServices;
   try {
-    const hasAny = await cachedHasAny();
-    if (!hasAny) return builtInServices;
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
     // Drafts are never shown, even when every item is a draft.
-    const published = await cachedPublished();
-    return published;
+    return hasAny ? published : builtInServices;
   } catch {
     return builtInServices;
   }

@@ -12,17 +12,20 @@ import { cn } from "@/lib/utils";
  * picks the button text and colour: Delete / Remove are red, Restore is blue.
  */
 
-type Pending = { message: string; resolve: (ok: boolean) => void };
+/** Optional title, button text and colour (as GrowthValley's confirm({ title, confirmLabel, danger })). */
+export type ConfirmOptions = { title?: string; confirmLabel?: string; danger?: boolean };
+
+type Pending = { message: string; opts: ConfirmOptions; resolve: (ok: boolean) => void };
 
 let current: Pending | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
-export function confirmDialog(message: string): Promise<boolean> {
+export function confirmDialog(message: string, opts: ConfirmOptions = {}): Promise<boolean> {
   // A second request while one is open answers the first with "no".
   current?.resolve(false);
   return new Promise<boolean>((resolve) => {
-    current = { message, resolve };
+    current = { message, opts, resolve };
     emit();
   });
 }
@@ -70,10 +73,11 @@ export function ConfirmHost() {
 
   if (!open || typeof document === "undefined") return null;
 
-  const word = open.message.trim().split(/\s+/)[0]?.replace(/[^A-Za-z]/g, "") || "Confirm";
-  const destructive = /^(delete|remove)$/i.test(word);
+  const first = open.message.trim().split(/\s+/)[0]?.replace(/[^A-Za-z]/g, "") || "Confirm";
+  const word = open.opts.confirmLabel || first;
+  const destructive = open.opts.danger ?? /^(delete|remove)$/i.test(first);
   const Icon = destructive ? TriangleAlert : RotateCcw;
-  const title = destructive ? "Are you sure?" : "Please confirm";
+  const title = open.opts.title || (destructive ? "Are you sure?" : "Please confirm");
 
   return createPortal(
     <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">

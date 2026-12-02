@@ -51,10 +51,10 @@ export async function getPosts(): Promise<Insight[]> {
   const fallback = builtInRecords.map(({ published, order, ...post }) => (void published, void order, post));
   if (!hasDatabaseUrl()) return fallback;
   try {
-    if (!(await cachedHasAny())) return fallback;
+    // Both reads at once (each is a database trip when its cache is cold).
+    const [hasAny, published] = await Promise.all([cachedHasAny(), cachedPublished()]);
     // Drafts are never shown, even when every item is a draft.
-    const published = await cachedPublished();
-    return published;
+    return hasAny ? published : fallback;
   } catch {
     return fallback;
   }

@@ -9,6 +9,7 @@ import { API_HOST, SITE_HOST } from "@/lib/site-origin";
 import { AiError } from "./ai";
 import { CalendarNotConnected } from "./google-calendar";
 import { WhatsAppError } from "./whatsapp";
+import { parseZoneLocal } from "./types";
 
 // Shared plumbing for the HR REST API (/admin/api/ai-interviews/…):
 //   - the same signed-in session as the admin panel (cookie), re-checked
@@ -104,14 +105,21 @@ export const int = (v: unknown, fallback: number, max = 10_000) => {
   return Number.isInteger(n) && n > 0 ? Math.min(n, max) : fallback;
 };
 
-/** An ISO date-time ("2026-11-24T11:00:00+05:30" or …Z). A time without a zone is read as India time. */
-export function isoDate(v: unknown): Date | null {
+/**
+ * An ISO date-time ("2026-11-24T11:00:00+05:30" or …Z). A time without a zone is read in
+ * `timeZone` (pass the company zone, `companyZone(settings)`; India time when not given), DST aware.
+ */
+export function isoDate(v: unknown, timeZone = "Asia/Kolkata"): Date | null {
   const s = text(v, 40);
   if (!s) return null;
-  const withZone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s) ? s : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(s) ? `${s.length === 16 ? `${s}:00` : s}+05:30` : "";
-  if (!withZone) return null;
-  const d = new Date(withZone);
-  return Number.isNaN(d.getTime()) ? null : d;
+  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const d = new Date(s);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2}))?$/.exec(s);
+  if (!m) return null;
+  const d = parseZoneLocal(m[1], timeZone);
+  return d ? new Date(d.getTime() + Number(m[2] ?? 0) * 1000) : null;
 }
 
 /** Refreshes the admin pages after an API change, as the panel's own actions do. */

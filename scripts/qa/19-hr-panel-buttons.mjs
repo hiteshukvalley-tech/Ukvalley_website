@@ -118,7 +118,7 @@ try {
   section("2. An applicant applies to it");
   const apply = async (position, addr) => {
     const fd = new FormData();
-    for (const [k, v] of Object.entries({ name: "Neha Buttons Test", email: addr, phone: "+91 98222 33344", location: "Pune", position, experience: "2–4 years", source: "LinkedIn", timeZone: "Asia/Kolkata", coverLetter: "" })) fd.append(k, v);
+    for (const [k, v] of Object.entries({ name: "Neha Buttons Test", email: addr, phone: "+91 98222 33344", location: "Pune", position, experience: "2–4 years", source: "LinkedIn", noticePeriod: "30 days", expectedSalary: "10000", timeZone: "Asia/Kolkata", coverLetter: "" })) fd.append(k, v);
     fd.append("resume", new Blob(["%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"], { type: "application/pdf" }), "cv.pdf");
     const enc = new Response(fd);
     const buf = Buffer.from(await enc.arrayBuffer());
@@ -131,7 +131,8 @@ try {
   id = created?._id ?? null;
   check("AI interview created for it", !!created && created.position === roleName, created?.position);
   if (!id) throw new Error("no interview: stopping");
-  check("invitation sent", !!(await until(() => linkFor(email), 60_000)));
+  // The invitation is queued for the next whole minute and the worker ticks every 15 s: allow 2 minutes.
+  check("invitation sent", !!(await until(() => linkFor(email), 120_000)));
 
   // --- 3. Interview page buttons --------------------------------------------------------------------------
   section("3. Interview page buttons");
@@ -165,7 +166,7 @@ try {
 
   // Reschedule from the page: to "now" (India time), so the candidate can take it below.
   const v1 = (await doc()).schedule.version;
-  await clickText(/^\s*Reschedule\s*$/);
+  await clickText(/^\s*(Reschedule|New time)\s*$/);
   await admin.waitForSelector('input[name="startsAt"]', { timeout: 10_000 });
   const istNow = new Date(Date.now() + 5.5 * 3600_000 + 2 * 60_000).toISOString().slice(0, 16);
   await admin.$eval('input[name="startsAt"]', (el, v) => {
@@ -181,16 +182,21 @@ try {
   // --- 4. Bulk bar on the schedule list ---------------------------------------------------------------------
   section("4. Schedule list: bulk action");
   await goto(`/admin/ai-interviews/schedule?q=${encodeURIComponent(email)}`);
-  const row = await admin.$(`input[name="bulk-id"][value="${id}"]`);
+  // Each interview has two boxes (the phone card and the table row); tick the one shown at this width.
+  const boxesFor = await admin.$$(`input[name="bulk-id"][value="${id}"]`);
+  let row = null;
+  for (const b of boxesFor) if (await b.evaluate((e) => !!e.offsetParent)) { row = b; break; }
   check("the interview has a checkbox in the list", !!row);
   if (row) {
     await row.click();
     await admin.waitForSelector('[aria-label="Bulk actions"]', { timeout: 5_000 });
-    await admin.select("#bulk-action", "remind");
+    // The bar's "Resend" opens a dialog; its "Send" sends the invitation again.
     before = mailsTo(email).length;
-    await clickText(/^\s*Apply\s*$/);
-    check("bulk reminder: done", !!(await toast(/Done|1 /)));
-    check("…and the reminder arrives", !!(await until(() => mailsTo(email).length > before, 60_000)));
+    await clickText(/^\s*Resend\s*$/);
+    await admin.waitForSelector('[role="dialog"]', { timeout: 5_000 }).catch(() => {});
+    await clickText(/^\s*Send\s*$/, '[role="dialog"] button');
+    check("bulk resend: the invitation arrives again", !!(await until(() => mailsTo(email).length > before, 60_000)));
+    await clickText(/^\s*Close\s*$/, '[role="dialog"] button');
   }
 
   // --- 5. The candidate takes the interview ---------------------------------------------------------------
@@ -200,41 +206,74 @@ try {
   const ctext = () => cand.evaluate(() => document.body.innerText);
   const cclick = (re) => cand.evaluate((src) => { const b = [...document.querySelectorAll("button")].find((x) => new RegExp(src, "i").test(x.textContent) && !x.disabled); b?.click(); return !!b; }, re.source);
   await cand.goto(`${BASE}/interview/${newLink}`, { waitUntil: "networkidle2" });
+  // Steps (portal.tsx): Welcome → Consent (each item) → Device check → Ready (rules) → Start.
+  await cclick(/^\s*Continue/);
+  await until(async () => /Recording and privacy/.test(await ctext()), 10_000, 300);
   for (const box of await cand.$$("fieldset input[type=checkbox]")) await box.click();
-  await cclick(/^I agree$/);
-  await until(async () => /consent is saved/i.test(await ctext()), 10_000, 300);
-  await cclick(/Turn on camera and microphone/);
-  await until(async () => /Microphone works/i.test(await ctext()), 20_000, 300);
+  await cclick(/I agree, continue/);
+  await until(async () => /Check your camera and microphone/.test(await ctext()), 10_000, 300);
+  await cclick(/Allow camera and microphone/);
+  await until(async () => cand.evaluate(() => [...document.querySelectorAll("button")].some((b) => /^\s*Continue\b/.test(b.textContent) && !/interview/i.test(b.textContent) && !b.disabled)), 30_000, 300);
+  await cand.evaluate(() => [...document.querySelectorAll("button")].find((b) => /^\s*Continue\b/.test(b.textContent) && !/interview/i.test(b.textContent) && !b.disabled)?.click());
+  await until(async () => /Interview rules/.test(await ctext()), 15_000, 300);
+  await cand.click("#agree-rules").catch(() => {});
   await cclick(/Start interview/);
   let answered = 0;
-  if (await cand.waitForSelector("#answer", { timeout: 60_000 }).catch(() => null)) {
-    for (let n = 0; n < 12 && (await cand.$("#answer")); n++) {
+  if (await cand.waitForSelector("#answer", { timeout: 90_000 }).catch(() => null)) {
+    for (let n = 0; n < 12; n++) {
+      // A follow-up or the next question may take a moment ("Preparing the next question…").
+      await until(async () => cand.evaluate(() => !!document.querySelector("#answer") || /Start the test|Saving your interview|Interview completed/.test(document.body.innerText)), 30_000, 300);
+      if (!(await cand.$("#answer"))) break;
       const h = await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "");
       await cand.type("#answer", `Answer ${n + 1}: I build typed React apps and test them well.`);
       await cclick(/Submit answer/);
-      await until(async () => (await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "")) !== h, 30_000, 300);
+      await until(async () => (await cand.evaluate(() => document.querySelector("h1")?.textContent ?? "")) !== h || !(await cand.$("#answer")), 30_000, 300);
       answered++;
     }
   }
-  await cclick(/Submit interview/);
-  check("candidate finished the interview", answered >= 4 && !!(await until(async () => /interview is complete/i.test(await ctext()), 120_000, 500)), `${answered} answered`);
+  if (await cclick(/Start the test/)) {
+    await cand.waitForSelector("input[type=radio]", { timeout: 20_000 }).catch(() => null);
+    await cand.evaluate(() => document.querySelectorAll("fieldset").forEach((f) => f.querySelector("input[type=radio]")?.click()));
+    await cclick(/Submit test/);
+  }
+  // No "Submit interview" button: the interview completes by itself after the last answer / the test.
+  check("candidate finished the interview", answered >= 4 && !!(await until(async () => /Interview completed/.test(await ctext()), 180_000, 500)), `${answered} answered`);
   check("evaluated", !!(await until(async () => (await doc())?.evaluation?.state === "done", 120_000, 1500)));
 
   // --- 6. Review panel ----------------------------------------------------------------------------------------
   section("6. Review panel");
   await goto(`/admin/ai-interviews/${id}`);
+  // Decisions are one of three: Next round / On hold / Not selected (a radio, a button or the
+  // older select, whichever the review panel shows), saved with the decision form's Save.
   const decide = async (value, note) => {
-    await admin.select('select[name="decision"]', value);
-    await admin.$eval('form textarea[name="note"]', (el) => { el.value = ""; });
-    if (note) await admin.type('form textarea[name="note"]', note);
-    await admin.$$eval("form button[type=submit]", (bs) => bs.find((b) => b.textContent.trim() === "Save" && b.closest("form")?.querySelector('select[name="decision"]'))?.click());
+    const label = { next_round: "Next round", hold: "On hold", reject: "Not selected" }[value];
+    // The review panel's decision: a row of radio "chips" (name decision-<id>), a team note and "Save decision".
+    const picked = await admin.evaluate((label, value) => {
+      const radio = document.querySelector(`#hr-decision input[type=radio][name^="decision"][value="${value}"]`);
+      if (radio) { radio.click(); return true; }
+      const chip = [...document.querySelectorAll("#hr-decision label, #hr-decision button")].find((x) => x.textContent.trim() === label);
+      chip?.click();
+      return !!chip;
+    }, label, value);
+    if (!picked) return;
+    const noteSel = "#hr-decision textarea";
+    if (note && (await admin.$(noteSel))) {
+      await admin.$eval(noteSel, (el) => { el.focus(); el.select?.(); });
+      await admin.type(noteSel, note);
+    }
+    await clickText(/^\s*Save decision\s*$/, "#hr-decision button");
   };
-  await decide("comment", "QA comment through the panel.");
-  check("comment saved", !!(await until(async () => (await doc()).hr.comments.some((c) => /QA comment through the panel/.test(c.text)), 15_000)));
+  // Team notes are separate from the decision (Team notes card on the interview page).
+  await admin.type("#team-note", "QA comment through the panel.");
+  await clickText(/^\s*Add note\s*$/);
+  check("team note saved", !!(await until(async () => (await doc()).hr.comments.some((c) => /QA comment through the panel/.test(c.text)), 15_000)));
+  await goto(`/admin/ai-interviews/${id}`);
+  check("the page shows Team notes (1)", /Team notes \(1\)/.test(await body()));
   await decide("next_round", "Good answers.");
-  check("Next round saved", !!(await until(async () => (await doc()).hr.decisions.some((d) => d.kind === "next_round"), 15_000)));
-  const app = await until(async () => { const a = await db.collection("applications").findOne({ _id: created.applicationId }); return a?.status === "next-round" ? a : null; }, 15_000);
-  check("…and the application moved to Next round", !!app);
+  check("Next round saved", !!(await until(async () => (await doc()).hr.current?.decision === "next_round" || (await doc()).hr.decisions.some((d) => d.kind === "next_round"), 15_000)));
+  // Next round sets the application to Shortlisted (as GrowthValley), only from an early stage.
+  const app = await until(async () => { const a = await db.collection("applications").findOne({ _id: created.applicationId }); return ["shortlisted", "next-round"].includes(a?.status) ? a : null; }, 15_000);
+  check("…and the application moved on (Shortlisted)", !!app);
 
   await admin.select('select[aria-label="Recommendation"]', "recommended");
   await admin.$eval('form textarea[name="reason"]', (el) => { el.value = ""; });
@@ -247,6 +286,9 @@ try {
   await clickText(/Save override/);
   check("override removed", !!(await until(async () => !(await doc()).hr.recommendationOverride, 15_000)));
   const noReason = async () => {
+    // Let the previous save finish (its refresh re-renders the form and would reset the choice).
+    await until(() => admin.evaluate(() => [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Save override" && !b.disabled)), 10_000, 250);
+    await sleep(1500);
     await admin.select('select[aria-label="Recommendation"]', "hold");
     await admin.$eval('form textarea[name="reason"]', (el) => { el.value = ""; });
     await clickText(/Save override/);
@@ -266,25 +308,29 @@ try {
   // --- 7. Settings ----------------------------------------------------------------------------------------
   section("7. AI interview settings");
   await goto("/admin/ai-interviews/settings");
-  const form = await admin.evaluateHandle(() => [...document.querySelectorAll("form")].find((f) => /Save settings/.test(f.textContent)));
-  const qc = await form.asElement().$('input[name="questionCount"]');
-  const original = await qc.evaluate((e) => e.value);
-  await clearField(qc);
-  await qc.type("7");
-  await form.asElement().$$eval("button[type=submit]", (bs) => bs.find((b) => /Save settings/.test(b.textContent))?.click());
+  // A save re-renders the form, so look the field up again before every change (an old handle is detached).
+  const qcField = () => admin.$('form input[name="questionCount"]');
+  const saveSettings = () => clickText(/^\s*Save settings\s*$/, "form button[type=submit]");
+  const savedCount = async () => (await db.collection("aiInterviewSettings").findOne({ _id: "global" }))?.settings?.questionCount;
+  const setQc = async (v) => { const el = await qcField(); await clearField(el); await el.type(String(v)); };
+  const original = await (await qcField()).evaluate((e) => e.value);
+  await setQc(7);
+  await saveSettings();
   const toastsNow = () => admin.evaluate(() => [...document.querySelectorAll('[role="status"],[role="alert"]')].map((t) => t.textContent.trim()).filter(Boolean).join(" | "));
-  const savedQc = await until(async () => (await db.collection("aiInterviewSettings").findOne({ _id: "global" }))?.settings?.questionCount === 7, 15_000);
-  check("settings saved from the form", !!savedQc, `typed value ${await qc.evaluate((e) => e.value)}; messages: ${(await toastsNow()).slice(0, 300)}`);
+  const savedQc = await until(async () => (await savedCount()) === 7, 15_000);
+  check("settings saved from the form", !!savedQc, `messages: ${(await toastsNow()).slice(0, 300)}`);
   if (!savedQc) await admin.screenshot({ path: `${process.env.QA_SHOTS || "."}/19-settings-not-saved.png`, fullPage: true }).catch(() => {});
-  await clearField(qc);
-  await qc.type(String(original));
-  await form.asElement().$$eval("button[type=submit]", (bs) => bs.find((b) => /Save settings/.test(b.textContent))?.click());
-  check("…and put back", !!(await until(async () => String((await db.collection("aiInterviewSettings").findOne({ _id: "global" }))?.settings?.questionCount) === String(original), 15_000)));
-  const badQc = await form.asElement().$('input[name="questionCount"]');
-  await clearField(badQc);
-  await badQc.type("999");
-  await form.asElement().$$eval("button[type=submit]", (bs) => bs.find((b) => /Save settings/.test(b.textContent))?.click());
-  check("an out-of-range value is refused", !!(await toast(/fix the highlighted|Please fix/i, 10_000)) && String((await db.collection("aiInterviewSettings").findOne({ _id: "global" }))?.settings?.questionCount) === String(original));
+  await sleep(1000);
+  await setQc(original);
+  await saveSettings();
+  check("…and put back", !!(await until(async () => String(await savedCount()) === String(original), 15_000)));
+  await sleep(1000);
+  await setQc(999);
+  await saveSettings();
+  // Refused either by the form's own message or by the browser's range check on the field (max 30); never saved.
+  const refusedMsg = await toast(/fix the highlighted|Please fix|between|at most/i, 8_000);
+  const invalid = await (await qcField()).evaluate((e) => !e.checkValidity() || e.getAttribute("aria-invalid") === "true");
+  check("an out-of-range value is refused", (!!refusedMsg || invalid) && String(await savedCount()) === String(original));
 
   // --- 8. Cancel an interview from its page (while the role is still open) ----------------------------------------
   // Once the admin manages job openings, only those roles take applications: use this suite's own role.
@@ -295,9 +341,10 @@ try {
   if (sec) {
     await goto(`/admin/ai-interviews/${sec._id}`);
     await clickText(/^\s*Cancel\s*$/);
-    await admin.waitForSelector('input[name="reason"]', { timeout: 10_000 });
-    await admin.type('input[name="reason"]', "The position was filled.");
-    await admin.$$eval("form button[type=submit]", (bs) => bs.find((b) => b.closest("form")?.querySelector('input[name="reason"]') && /cancel/i.test(b.textContent))?.click());
+    // "Cancel" opens a dialog: an optional reason, "Email … that it is cancelled" (ticked), "Cancel interview".
+    await admin.waitForSelector('[role="dialog"] textarea', { timeout: 10_000 });
+    await admin.type('[role="dialog"] textarea', "The position was filled.");
+    await clickText(/^\s*Cancel interview\s*$/, '[role="dialog"] button');
     check("interview cancelled", !!(await until(async () => (await db.collection("aiInterviews").findOne({ _id: sec._id }))?.status === "cancelled", 15_000)));
     check("the candidate is told", !!(await until(() => mailsTo(`cancel-${stamp}@example.com`).some((m) => /cancelled/i.test(plain(m.body))), 60_000)));
     // cleanup this one too
@@ -309,10 +356,13 @@ try {
   section("9. Close the role");
   if (slug) {
     await goto(`/admin/careers/${slug}`);
-    const pub = await admin.$('input[name="published"]');
-    if (pub && (await pub.evaluate((e) => e.checked))) await pub.click();
+    // Visibility → Status (Published / Draft / Closed), a dropdown: pick "Closed", then Save changes.
+    await admin.click("#f-jobStatus");
+    await admin.waitForSelector('[role="option"]', { timeout: 5_000 });
+    await admin.evaluate(() => [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === "Closed")?.click());
+    await sleep(300);
     await clickText(/Save changes/);
-    check("role moved to drafts", !!(await until(async () => { const r = await db.collection("careers").findOne({ role: roleName }); return r && r.published === false; }, 15_000)));
+    check("role closed", !!(await until(async () => { const r = await db.collection("careers").findOne({ role: roleName }); return r && r.published === false && r.closed === true; }, 15_000)));
     const refused = await apply(roleName, `late-${stamp}@example.com`);
     check("applications for a closed role are refused", refused.ok === false && refused.kind === "closed", JSON.stringify(refused).slice(0, 150));
   } else check("role can be edited", false, "no slug");

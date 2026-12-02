@@ -36,11 +36,12 @@ const socialMeta = [
 ] as const;
 
 export async function Footer() {
-  const [company, { header, footer: f }] = await Promise.all([getSiteSettings(), getChrome()]);
+  // One round of reads, not three in a row (each is a database trip when its cache is cold).
+  const [company, { header, footer: f }, services, solutions] = await Promise.all([getSiteSettings(), getChrome(), getServices(), getSolutions()]);
   const registeredIds = (
     [["CIN", company.cin], ["GSTIN", company.gstin], ["Udyam (MSME)", company.udyam]] as const
   ).filter(([, v]) => isRealIdentifier(v));
-  const serviceLinks: NavLink[] = (await getServices())
+  const serviceLinks: NavLink[] = services
     .slice(0, 5)
     .map((s) => ({ label: s.title, href: s.href }));
   const socials = socialMeta
@@ -84,7 +85,7 @@ export async function Footer() {
           {/* Services */}
           <FooterCol title={ukText(f.servicesTitle)} links={serviceLinks} />
           {/* Solutions */}
-          <FooterCol title={ukText(f.solutionsTitle)} links={liveLinks(f.solutionLinks, "/solutions", await getSolutions())} />
+          <FooterCol title={ukText(f.solutionsTitle)} links={liveLinks(f.solutionLinks, "/solutions", solutions)} />
           {/* Company */}
           <FooterCol title={ukText(f.companyTitle)} links={f.companyLinks} />
 

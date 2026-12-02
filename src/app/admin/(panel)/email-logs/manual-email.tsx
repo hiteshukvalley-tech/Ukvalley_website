@@ -8,9 +8,44 @@ import { useResultToast } from "@/components/admin/toast";
 import { EMAIL_STATUSES, applicationStatusLabel, isEmailStatus } from "@/lib/applications-validation";
 import { STATUS_EMAIL_BODY_MAX, STATUS_EMAIL_SUBJECT_MAX } from "@/lib/application-status-emails";
 import { sendManualEmailAction, type ManualEmailState, type ManualEmailValues } from "./actions";
+import { EmailAssistant } from "@/components/admin/email-assistant";
+
+/** Reads / writes the (uncontrolled) manual email form for the AI assistant. */
+function ManualAssistant({ formRef, status }: { formRef: React.RefObject<HTMLFormElement | null>; status: string }) {
+  const field = (n: string) => formRef.current?.elements.namedItem(n) as HTMLInputElement | HTMLTextAreaElement | null;
+  const get = (n: string) => field(n)?.value ?? "";
+  const set = (n: string, v: string) => {
+    const el = field(n);
+    if (!el) return;
+    el.value = v;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  return (
+    <EmailAssistant
+      kind="manual"
+      status={status}
+      name=""
+      position=""
+      value={{ subject: "", message: "", closing: "" }}
+      read={() => ({ draft: { subject: get("subject"), message: get("message"), closing: get("closing") }, status: get("status"), name: get("name"), position: get("position") })}
+      onApply={(e) => {
+        set("subject", e.subject);
+        set("message", e.message);
+        set("closing", e.closing);
+      }}
+    />
+  );
+}
 
 /** Who the email is for, when it is opened from a row of the log. */
-export type ManualEmailPrefill = { to: string; name: string; position: string; status: string };
+export type ManualEmailPrefill = {
+  to: string;
+  name: string;
+  position: string;
+  status: string;
+  /** opened from an application page: the email belongs to that application */
+  applicationId?: string;
+};
 
 // Applicants are emailed only about these statuses.
 const statusOptions = EMAIL_STATUSES.map((s) => ({ value: s, label: applicationStatusLabel[s] }));
@@ -19,10 +54,24 @@ const blank: ManualEmailValues = { to: "", name: "", position: "", status: "on-h
 
 // One form for the whole page: the header button and every row's button open it
 // through this tiny store (so the field ids stay unique).
-let openWith: ((p?: ManualEmailPrefill) => void) | null = null;
+let openWith: ((p?: ManualEmailPrefill, title?: string) => void) | null = null;
 
-/** Opens the Manual email form, optionally filled in for an applicant. */
-export function ManualEmailButton({ prefill, compact }: { prefill?: ManualEmailPrefill; compact?: boolean }) {
+/**
+ * Opens the Manual email form, optionally filled in for an applicant. `label` (e.g. "Write email"
+ * on the application page, as GrowthValley) shows a labelled button and titles the dialog with it.
+ */
+export function ManualEmailButton({ prefill, compact, label }: { prefill?: ManualEmailPrefill; compact?: boolean; label?: string }) {
+  if (label) {
+    return (
+      <button
+        type="button"
+        onClick={() => openWith?.(prefill, label)}
+        className="inline-flex h-9 items-center gap-2 rounded-lg bg-uk-blue px-3 text-sm font-semibold text-uk-white transition-colors hover:bg-uk-blue-bright"
+      >
+        <MailPlus className="h-4 w-4" /> {label}
+      </button>
+    );
+  }
   if (compact) {
     return (
       <button
@@ -58,16 +107,18 @@ export function ManualEmailDialog() {
   useResultToast(state);
   // What the inputs start from on this opening, and the last result before it
   // (an older failed send must not show its errors in a new form).
-  const [opening, setOpening] = useState<{ values: ManualEmailValues; n: number; before?: number }>({ values: blank, n: 0 });
+  const [opening, setOpening] = useState<{ values: ManualEmailValues; n: number; before?: number; title: string; applicationId: string }>({ values: blank, n: 0, title: "Manual email", applicationId: "" });
   const stateNonce = useRef(state.nonce);
   useEffect(() => {
     stateNonce.current = state.nonce;
   }, [state.nonce]);
 
   useEffect(() => {
-    openWith = (p) => {
-      const values = p ? { ...blank, ...p, status: isEmailStatus(p.status) ? p.status : blank.status } : blank;
-      setOpening((o) => ({ values, n: o.n + 1, before: stateNonce.current }));
+    openWith = (p, title) => {
+      const values: ManualEmailValues = p
+        ? { ...blank, to: p.to, name: p.name, position: p.position, status: isEmailStatus(p.status) ? p.status : blank.status }
+        : blank;
+      setOpening((o) => ({ values, n: o.n + 1, before: stateNonce.current, title: title || "Manual email", applicationId: p?.applicationId ?? "" }));
       setOpen(true);
     };
     return () => {
@@ -82,9 +133,14 @@ export function ManualEmailDialog() {
     if (state.status === "sent") setOpen(false);
   }
 
+  const formRef = useRef<HTMLFormElement>(null);
   const failed = state.status === "error" && state.nonce !== opening.before;
   const values = failed && state.values ? state.values : opening.values;
   const errors = failed ? (state.errors ?? {}) : {};
+  const formKey = `${opening.n}-${failed ? state.nonce : 0}`;
+  // The status picked in the form, for the AI assistant ("Write it" asks for that status's email).
+  const [picked, setPicked] = useState<{ key: string; status: string } | null>(null);
+  const aiStatus = picked?.key === formKey ? picked.status : values.status;
 
   return (
     <Dialog.Root open={open} onOpenChange={(o) => !sending && setOpen(o)}>
@@ -94,7 +150,7 @@ export function ManualEmailDialog() {
           <Dialog.Popup className="w-full max-w-2xl rounded-2xl border border-uk-line bg-uk-card shadow-premium-lg outline-none">
             <div className="flex items-start justify-between gap-4 border-b border-uk-line px-6 py-4">
               <div>
-                <Dialog.Title className="font-heading text-lg font-semibold text-uk-heading">Manual email</Dialog.Title>
+                <Dialog.Title className="font-heading text-lg font-semibold text-uk-heading">{opening.title}</Dialog.Title>
                 <Dialog.Description className="mt-1 text-sm text-uk-muted">
                   Write an email to an applicant. It goes out from Ukvalley HR Team in the usual branded layout, replies go to the HR email, and it is added to the log.
                 </Dialog.Description>
@@ -105,12 +161,17 @@ export function ManualEmailDialog() {
             </div>
 
             {/* key remounts the inputs (their starting values) on each opening and after a failed send */}
-            <form action={action} key={`${opening.n}-${failed ? state.nonce : 0}`} noValidate className="space-y-5 px-6 py-5">
+            <form ref={formRef} action={action} key={formKey} noValidate className="space-y-5 px-6 py-5">
+              {opening.applicationId && <input type="hidden" name="applicationId" value={opening.applicationId} />}
               <div className="grid gap-5 sm:grid-cols-2">
                 <FormField label="Applicant email" name="to" type="email" inputMode="email" required defaultValue={values.to} error={errors.to} placeholder="applicant@example.com" />
                 <FormField label="Applicant name" name="name" required defaultValue={values.name} error={errors.name} placeholder="Full name" />
                 <FormField label="Position" name="position" defaultValue={values.position} error={errors.position} placeholder="e.g. React Developer" hint="Optional." />
-                <FormSelect label="Status" name="status" required defaultValue={values.status} error={errors.status} options={statusOptions} hint="Shown as the badge at the top of the email." />
+                <FormSelect label="Status" name="status" required defaultValue={values.status} error={errors.status} options={statusOptions} hint="Shown as the badge at the top of the email." onChange={(v) => setPicked({ key: formKey, status: v })} />
+                <div className="sm:col-span-2">
+                  {/* Write or rewrite this email with the AI assistant (fills subject, message and closing). */}
+                  <ManualAssistant formRef={formRef} status={aiStatus} />
+                </div>
                 <div className="sm:col-span-2">
                   <FormField label="Subject" name="subject" required defaultValue={values.subject} error={errors.subject} maxLength={STATUS_EMAIL_SUBJECT_MAX} />
                 </div>

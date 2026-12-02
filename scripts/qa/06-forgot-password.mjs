@@ -110,7 +110,7 @@ try {
   const wrong = code === "000000" ? "111111" : "000000";
   await page.type("#code", wrong);
   await submit(page);
-  check("wrong code rejected", /isn't right/.test(await text(page)));
+  check("wrong code rejected", /code is wrong or has expired/.test(await text(page)));
 
   section("Right code");
   await page.type("#code", code);

@@ -4,16 +4,15 @@ import Link from "@/components/site/intent-link";
 import { useActionState, useState, useTransition } from "react";
 import { Loader2, Save, Trash2 } from "lucide-react";
 import { FormCheckbox, FormField, FormSection, FormSelect } from "@/components/admin/form";
-import { ADMIN_ROLES } from "@/lib/admin-auth";
 import { ACCESS_AREAS, HR_ACCESS } from "@/lib/admin-access";
-import { EMAIL_MAX, PASSWORD_HINT, PASSWORD_MAX, TITLE_MAX, roleHelp, roleLabel, type UserValues } from "@/lib/users-validation";
+import { EMAIL_MAX, FORM_ROLES, PASSWORD_HINT, PASSWORD_MAX, TITLE_MAX, formRoleLabel, type UserValues } from "@/lib/users-validation";
 import { cn } from "@/lib/utils";
 import { createUserAction, deleteUserAction, updateUserAction, type UserFormState } from "./actions";
 import { useResultToast } from "@/components/admin/toast";
 import { toast } from "@/components/admin/toast";
 import { confirmDialog } from "@/components/admin/confirm-dialog";
 
-const roleOptions = ADMIN_ROLES.map((r) => ({ value: r, label: `${roleLabel[r]} — ${roleHelp[r]}` }));
+const roleOptions = FORM_ROLES.map((r) => ({ value: r, label: formRoleLabel[r] }));
 
 export function UserForm({
   mode,
@@ -51,12 +50,11 @@ export function UserForm({
             name="email"
             type="email"
             required
-            readOnly={mode === "edit"}
             defaultValue={values.email}
             maxLength={EMAIL_MAX}
             error={errors.email}
             autoComplete="off"
-            hint={mode === "edit" ? "The email can't be changed after creation." : "They sign in with this address."}
+            hint={mode === "edit" ? "They sign in with this address. Changing it signs them out." : "They sign in with this address."}
           />
           <FormField
             label="Job title"
@@ -279,6 +277,11 @@ function RoleAndAccess({
           })}
           {accessError && <p id="access-err" role="alert" className="text-xs font-medium text-destructive">{accessError}</p>}
         </fieldset>
+      ) : role === "hr" ? (
+        <p className="rounded-lg border border-uk-line bg-uk-surface px-3 py-2 text-xs text-uk-body sm:col-span-2">
+          HR users sign in at <strong>/hr</strong>. They see the hiring dashboard, job openings, job applications (with
+          interviews and email logs), AI interviews, My profile and Settings. Everything they change shows here too.
+        </p>
       ) : (
         <p className="rounded-lg border border-uk-line bg-uk-surface px-3 py-2 text-xs text-uk-muted sm:col-span-2">
           Admins can use every section, including users and site settings.

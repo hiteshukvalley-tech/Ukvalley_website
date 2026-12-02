@@ -84,7 +84,8 @@ section("Sign out");
   const r = await fetch(BASE + "/admin", { redirect: "manual" });
   check("session cookie cleared (no cookie → redirect)", r.status >= 300);
   await go(page, "/admin/settings");
-  check("protected page bounces after sign out", page.url().endsWith("/admin/login"), page.url());
+  // ?next= brings the user back to the page after signing in again.
+  check("protected page bounces after sign out", /\/admin\/login(\?next=%2Fadmin%2Fsettings)?$/.test(page.url()), page.url());
 }
 
 await browser.close();

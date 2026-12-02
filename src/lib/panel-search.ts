@@ -1,6 +1,6 @@
 import type { Document } from "mongodb";
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
-import { canUseArea, type Access } from "@/lib/admin-access";
+import { searchAreaAllowed, type Access } from "@/lib/admin-access";
 import type { AdminRole } from "@/lib/admin-auth";
 import { applicationStatusLabel, isApplicationStatus } from "@/lib/applications-validation";
 
@@ -198,12 +198,13 @@ const contentTitle = (d: Document): string =>
  * Searches every section the user may open. Every word typed must appear
  * somewhere in the record (in any of its fields), ignoring case.
  */
-export async function searchRecords(role: AdminRole, access: Access, query: string): Promise<RecordResult> {
+export async function searchRecords(role: AdminRole, access: Access, query: string, hrPanel = false): Promise<RecordResult> {
   const q = query.trim().slice(0, 100).toLowerCase();
   if (q.length < 2) return { hits: [], more: 0 };
   if (!hasDatabaseUrl()) return { hits: [], more: 0, dbError: "MONGODB_URI is not set." };
   const words = q.split(/\s+/).filter(Boolean).slice(0, 8);
-  const allowed = (area: string) => (area === "users" ? role === "admin" : canUseArea(role, access, area));
+  // The HR panel searches the hiring sections only (as GrowthValley's HR panel: candidates), also for an admin.
+  const allowed = (area: string) => searchAreaAllowed(role, access, area, hrPanel);
   const db = getDb();
 
   const people = PEOPLE.filter((s) => allowed(s.area)).map(async (s) => {

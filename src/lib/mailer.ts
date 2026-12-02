@@ -3,8 +3,8 @@ import { publicAddressFor } from "@/lib/mail-host-guard";
 import { getSmtpConfigFor, type SmtpConfig } from "@/lib/smtp-settings";
 
 // Outgoing email over SMTP (Gmail, Zoho, SES…). Server-only. The settings come
-// from Admin → Site settings (HR SMTP), or the SMTP_* env vars when none are
-// saved there; an email sent by an admin user goes through their own SMTP
+// from Settings → Connected services → Company email (SMTP), the set in use, or
+// the SMTP_* env vars when no set is saved there; an email sent by an admin user goes through their own SMTP
 // when they set one. For Gmail use an App Password, not the account password.
 
 /** True when email can be sent (the user's own SMTP, the HR SMTP or the env vars). */
@@ -85,7 +85,7 @@ async function deliver(c: SmtpConfig, t: Transporter, { fromName, ...message }: 
  */
 export async function sendMail(message: MailMessage, opts: { senderId?: string } = {}) {
   const smtp = await getSmtpConfigFor(opts.senderId);
-  if (!smtp) throw new Error("Email is not configured (set it up in Admin → Site settings → HR email (SMTP)).");
+  if (!smtp) throw new Error("Email is not configured (set it up in Settings → Connected services → Company email (SMTP)).");
   const own = smtp.source === "user";
   const { replyTo, ...rest } = message;
   await deliver(
@@ -114,6 +114,19 @@ export async function sendTestEmail(c: SmtpConfig, to: string) {
 <p style="margin:0;color:#6b7280;font-size:13px">Server: ${escapeHtml(c.host)}:${c.port} · Sender: ${escapeHtml(senderAddress(c))}</p>
 </div>`,
     });
+  } finally {
+    t.close();
+  }
+}
+
+/**
+ * Signs in to the mail server with these settings without sending anything (Connected services →
+ * Company email → Test, as on GrowthValley). Its own short-lived connection. Throws the server's error.
+ */
+export async function verifySmtpLogin(c: SmtpConfig): Promise<void> {
+  const t = createTransport(c, await publicAddressFor(c.host));
+  try {
+    await t.verify();
   } finally {
     t.close();
   }

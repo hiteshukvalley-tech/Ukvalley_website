@@ -158,7 +158,7 @@ export default function ProjectRescuePage() {
                   key={i}
                   className="flex items-start gap-3 rounded-2xl border border-uk-line bg-uk-card p-5"
                 >
-                  <span className="mt-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-uk-yellow/25 font-heading text-xs font-bold text-uk-heading">
+                  <span className="mt-0.5 flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-uk-yellow/25 font-heading text-xs font-bold text-uk-heading" data-scan-skip="">
                     {i + 1}
                   </span>
                   <p className="text-sm font-medium leading-snug text-uk-heading">{ukText(s)}</p>

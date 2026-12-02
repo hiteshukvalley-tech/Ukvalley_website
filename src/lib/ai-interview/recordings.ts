@@ -1,27 +1,30 @@
 import "server-only";
-import { GridFSBucket, ObjectId } from "mongodb";
-import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
-import { decryptBytes, encryptBytes } from "./crypto";
+import { decryptBytes, sealRecording } from "./crypto";
 import type { ByteRange } from "./range";
 export { parseRange, type ByteRange } from "./range";
-import { ensureIntegrationKeys, integrationKey, integrationKeysReady, keysFingerprint } from "@/lib/integration-keys";
+import { ensureIntegrationKeys, integrationKeysReady } from "@/lib/integration-keys";
+import { ensureRecordingKeys, recordingKeysReady } from "@/lib/recording-keys";
+import * as blobs from "@/lib/blob-store";
+import { chunkStoreOf, type StoreId } from "@/lib/storage-shared";
+export { s3Client } from "@/lib/blob-store";
 
 // Interview recordings. Server-only.
 //
 // The browser records with MediaRecorder and uploads a chunk every few
 // seconds, so a dropped connection loses seconds, not the interview. Every
-// chunk is encrypted (AES-256-GCM, see crypto.ts) before it is stored, in one
-// of two private stores:
-//   RECORDING_STORAGE=gridfs (default)  MongoDB GridFS bucket "aiRecordings"
-//   RECORDING_STORAGE=s3                a private S3 bucket (AWS_* env vars)
-// Nothing is ever public: HR plays a recording through an admin-only route
-// that decrypts it on the fly. Each run of MediaRecorder is a "segment" (a
-// new one starts after an interruption); its chunks joined in order are one
-// playable WebM file.
+// chunk is encrypted (AES-256-GCM, see crypto.ts) before it is stored, with
+// the newest key of the recording key ring (recording-keys.ts); the chunk
+// keeps the key's id (`kid`), so the key can change later. Chunks go to the
+// place chosen in Settings → File storage (blob-store.ts): MongoDB GridFS
+// bucket "aiRecordings", a private S3 or Cloudflare R2 bucket, or the server
+// disk. A chunk remembers its place (`storage`, `r2Set`, `ref`); HR can move
+// finished recordings (storage-move.ts). Nothing is ever public: HR plays a
+// recording through an admin-only route that decrypts it on the fly. Each run
+// of MediaRecorder is a "segment" (a new one starts after an interruption);
+// its chunks joined in order are one playable WebM file.
 
 const META = "aiInterviewRecordings";
-const BUCKET = "aiRecordings";
 
 /** Largest chunk accepted. MediaRecorder at the portal's bitrate makes about 0.5 MB per 10 s. */
 export const CHUNK_MAX_BYTES = 8 * 1024 * 1024;
@@ -30,103 +33,91 @@ export const INTERVIEW_MAX_BYTES = 900 * 1024 * 1024;
 export const SEGMENT_MAX = 20;
 export const SEQ_MAX = 5000;
 
-type ChunkDoc = {
+export type ChunkDoc = {
   _id: string;
   interviewId: string;
   segment: number;
   seq: number;
   size: number;
   mime: string;
-  storage: "gridfs" | "s3";
-  /** GridFS file id, or S3 object key */
+  /** "gridfs" = MongoDB (older name kept), else the store of Settings → File storage */
+  storage: "gridfs" | StoreId;
+  /** GridFS file id, or the object key / disk path */
   ref: string;
+  /** the saved Cloudflare R2 set the chunk was stored with */
+  r2Set?: string | null;
+  /** id of the recording key that sealed it (none: the original key "env") */
+  kid?: string;
   at: Date;
 };
 
 const meta = () => getDb().collection<ChunkDoc>(META);
-const bucket = () => new GridFSBucket(getDb(), { bucketName: BUCKET });
-export const storageKind = (): "gridfs" | "s3" => (integrationKey("RECORDING_STORAGE") === "s3" ? "s3" : "gridfs");
 
-// Settings come from Site settings → API keys, else .env. The client is rebuilt when they change.
-let s3: { client: S3Client; fp: string } | null = null;
-export function s3Client(): { client: S3Client; bucket: string } {
-  const name = integrationKey("S3_RECORDINGS_BUCKET");
-  if (!name) throw new Error("The S3 bucket is not set (Site settings → API keys).");
-  const fp = keysFingerprint("AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY");
-  if (!s3 || s3.fp !== fp) {
-    const accessKeyId = integrationKey("AWS_ACCESS_KEY_ID");
-    const secretAccessKey = integrationKey("AWS_SECRET_ACCESS_KEY");
-    s3 = {
-      client: new S3Client({
-        region: integrationKey("AWS_REGION") || "ap-south-1",
-        // Without keys here, the SDK's own chain applies (an IAM role on the host, for example).
-        ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
-      }),
-      fp,
-    };
-  }
-  return { client: s3.client, bucket: name };
+/** Where new recordings go: "gridfs" (MongoDB) or another store (Settings → File storage). */
+export async function storageKind(): Promise<"gridfs" | StoreId> {
+  const { storeFor } = await import("@/lib/storage-usage");
+  const s = (await storeFor("recordings")).storage;
+  return s === "database" ? "gridfs" : s;
 }
 
+/** The place of a chunk, for blob-store.ts. */
+export const placeOf = (c: Pick<ChunkDoc, "storage" | "ref" | "r2Set">): blobs.Place => ({ storage: chunkStoreOf(c.storage), ref: c.ref, r2Set: c.r2Set ?? null });
+
 let indexed: Promise<unknown> | null = null;
-const ensureIndexes = () => (indexed ??= meta().createIndex({ interviewId: 1, segment: 1, seq: 1 }).catch(() => (indexed = null)));
+const ensureIndexes = () =>
+  (indexed ??= Promise.all([meta().createIndex({ interviewId: 1, segment: 1, seq: 1 }), meta().createIndex({ kid: 1 }, { sparse: true })]).catch(() => (indexed = null)));
 
 /** Stores one chunk. Uploading the same chunk again (a retry) is a no-op. Returns false for a duplicate. */
 export async function saveChunk(interviewId: string, segment: number, seq: number, bytes: Uint8Array, mime: string): Promise<boolean> {
   await ensureIndexes();
   const id = `${interviewId}:${segment}:${seq}`;
   if (await meta().findOne({ _id: id }, { projection: { _id: 1 } })) return false;
-  // The recording key may be saved only in the admin (Settings → API keys).
-  // Encrypting before those keys have loaded would use a different key and
-  // the chunk could never be played; fail instead, and the browser retries.
+  // The recording keys may be saved only in the admin (Settings → API keys and
+  // Recording encryption keys). Encrypting before they have loaded would use a
+  // different key and the chunk could never be played; fail instead, and the
+  // browser retries.
   await ensureIntegrationKeys();
-  if (!integrationKeysReady()) throw new Error("The saved API keys have not loaded yet.");
-  const sealed = encryptBytes(bytes);
-  const kind = storageKind();
-  let ref: string;
-  if (kind === "s3") {
-    const { client, bucket: name } = s3Client();
-    ref = `ai-interviews/${interviewId}/${segment}/${String(seq).padStart(5, "0")}.bin`;
-    await client.send(new PutObjectCommand({ Bucket: name, Key: ref, Body: sealed, ContentType: "application/octet-stream", ServerSideEncryption: "AES256" }));
-  } else {
-    const up = bucket().openUploadStream(id, { metadata: { interviewId } });
-    await new Promise<void>((resolve, reject) => {
-      up.once("finish", () => resolve());
-      up.once("error", reject);
-      up.end(sealed);
-    });
-    ref = up.id.toHexString();
-  }
+  await ensureRecordingKeys();
+  if (!integrationKeysReady() || !recordingKeysReady()) throw new Error("The saved API keys have not loaded yet.");
+  const { sealed, kid } = sealRecording(bytes);
+  const kind = await storageKind();
+  const saved = await blobs.put("recordings", chunkStoreOf(kind), id, sealed, { interviewId });
+  const doc: ChunkDoc = { _id: id, interviewId, segment, seq, size: bytes.length, mime, storage: kind, ref: saved.ref, kid, at: new Date(), ...(saved.r2Set ? { r2Set: saved.r2Set } : {}) };
   try {
-    await meta().insertOne({ _id: id, interviewId, segment, seq, size: bytes.length, mime, storage: kind, ref, at: new Date() });
+    await meta().insertOne(doc);
   } catch (e) {
-    // Two uploads of the same chunk raced: keep the first, drop this copy.
-    await removeStored([{ storage: kind, ref }]).catch(() => {});
-    if ((e as { code?: number }).code === 11000) return false;
+    // Two uploads of the same chunk raced: keep the first, drop this copy (only if it is not the first's).
+    if ((e as { code?: number }).code === 11000) {
+      const first = await meta().findOne({ _id: id });
+      if (first && (chunkStoreOf(first.storage) !== chunkStoreOf(kind) || first.ref !== saved.ref)) await blobs.remove("recordings", placeOf(doc), id).catch(() => {});
+      return false;
+    }
+    await blobs.remove("recordings", placeOf(doc), id).catch(() => {});
     throw e;
   }
   return true;
 }
 
-async function readStored(c: Pick<ChunkDoc, "storage" | "ref">): Promise<Buffer> {
-  if (c.storage === "s3") {
-    const { client, bucket: name } = s3Client();
-    const out = await client.send(new GetObjectCommand({ Bucket: name, Key: c.ref }));
-    return Buffer.from(await out.Body!.transformToByteArray());
-  }
-  const parts: Buffer[] = [];
-  for await (const p of bucket().openDownloadStream(new ObjectId(c.ref))) parts.push(p as Buffer);
-  return Buffer.concat(parts);
+/** The sealed chunk as stored (moving recordings copies it as it is), wherever it is; null when nowhere. */
+export async function readSealedChunk(c: Pick<ChunkDoc, "_id" | "storage" | "ref" | "r2Set">): Promise<Buffer | null> {
+  return (await blobs.read("recordings", c._id, placeOf(c)))?.buffer ?? null;
 }
 
-async function removeStored(chunks: Pick<ChunkDoc, "storage" | "ref">[]) {
-  const s3Keys = chunks.filter((c) => c.storage === "s3").map((c) => c.ref);
-  for (let i = 0; i < s3Keys.length; i += 1000) {
-    const { client, bucket: name } = s3Client();
-    await client.send(new DeleteObjectsCommand({ Bucket: name, Delete: { Objects: s3Keys.slice(i, i + 1000).map((Key) => ({ Key })) } }));
-  }
-  for (const c of chunks.filter((x) => x.storage === "gridfs")) {
-    if (ObjectId.isValid(c.ref)) await bucket().delete(new ObjectId(c.ref)).catch(() => {});
+async function readStored(c: Pick<ChunkDoc, "_id" | "storage" | "ref" | "r2Set">): Promise<Buffer> {
+  const sealed = await readSealedChunk(c);
+  if (!sealed) throw new Error(`Recording piece ${c._id} is not stored anywhere.`);
+  return sealed;
+}
+
+/** One decrypted chunk (backups). */
+export async function readChunk(c: Pick<ChunkDoc, "_id" | "storage" | "ref" | "r2Set">): Promise<Buffer> {
+  await ensureRecordingKeys();
+  return decryptBytes(await readStored(c));
+}
+
+async function removeStored(chunks: Pick<ChunkDoc, "_id" | "storage" | "ref" | "r2Set">[]) {
+  for (const c of chunks) {
+    await blobs.removeEverywhere("recordings", c._id, placeOf(c)).catch((e) => console.error(`[ai-interview] recording piece ${c._id} not deleted:`, e instanceof Error ? e.message : e));
   }
 }
 
@@ -176,6 +167,7 @@ export async function openSegment(
     if (at + c.size > from && at <= to) parts.push({ chunk: c, at });
     at += c.size;
   }
+  await ensureRecordingKeys();
   let i = 0;
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -199,7 +191,7 @@ export async function openSegment(
 /** Deletes every chunk of an interview's recording. Returns how many were removed. */
 export async function deleteRecording(interviewId: string): Promise<number> {
   if (!hasDatabaseUrl()) return 0;
-  const chunks = await meta().find({ interviewId }, { projection: { storage: 1, ref: 1 } }).toArray();
+  const chunks = await meta().find({ interviewId }, { projection: { storage: 1, ref: 1, r2Set: 1 } }).toArray();
   await removeStored(chunks);
   await meta().deleteMany({ interviewId });
   return chunks.length;

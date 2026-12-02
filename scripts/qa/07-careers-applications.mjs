@@ -76,10 +76,22 @@ const cleanup = async () => {
 };
 await cleanup();
 
+// Notice period and expected salary are required (as on GrowthValley): pick the first
+// notice option and a salary below any role cap.
+const fillJobDetails = async (page) => {
+  const notice = await page.$eval("#apply-notice", (s) => [...s.options].find((o) => o.value)?.value ?? "");
+  if (notice) await page.select("#apply-notice", notice);
+  await page.$eval("#apply-expected-salary", (e) => { e.value = ""; });
+  await page.type("#apply-expected-salary", "10000");
+};
+
 const APPLICANT = `qa.applicant.${Date.now()}@example.com`;
 const browser = await launch();
 try {
   const page = await newPage(browser);
+  // Closing the popup after typing asks "Close the application? What you entered will be lost." (a
+  // native confirm, so a half-filled form is never lost by accident): answer Yes, as a user closing it would.
+  page.on("dialog", (d) => d.accept().catch(() => {}));
 
   section("Careers page");
   await go(page, "/careers");
@@ -93,7 +105,7 @@ try {
   check("popup opens with the form title", /Apply to join Ukvalley/.test(await text(page)));
   check("position prefilled with the clicked role", (await page.$eval("#apply-position", (e) => e.value)) === roleName, roleName);
   const labels = await page.$$eval('[role="dialog"] label', (ls) => ls.map((l) => l.textContent.replace(/\s+/g, " ").trim()));
-  for (const want of ["Full Name", "Email Address", "Phone Number", "Current Location", "Position Applied For", "Years Of Experience", "Portfolio / LinkedIn (Optional)", "Upload Resume (PDF Only)", "Cover Letter (Optional)"]) {
+  for (const want of ["Full Name", "Email Address", "Phone Number", "Current Location", "Position Applied For", "Years Of Experience", "Portfolio / LinkedIn (Optional)", "Upload Resume (PDF, DOC or DOCX)", "Cover Letter (Optional)"]) {
     check(`field: ${want}`, labels.some((l) => l.startsWith(want)), labels.join(" | "));
   }
   check("portfolio placeholder https://", (await page.$eval("#apply-portfolio", (e) => e.placeholder)) === "https://");
@@ -118,6 +130,7 @@ try {
   await page.select("#apply-position", roleName);
   await page.select("#apply-experience", "2–4 years");
   await page.select("#apply-source", "LinkedIn");
+  await fillJobDetails(page);
   await page.type("#apply-portfolio", "not a link");
   await page.type("#apply-cover", "I build things that ship.\nSecond line.");
   await (await page.$("#apply-resume")).uploadFile(fakePdfPath);
@@ -179,6 +192,7 @@ try {
   await page.type("#apply-location", "Pune");
   await page.select("#apply-experience", "2–4 years");
   await page.select("#apply-source", "LinkedIn");
+  await fillJobDetails(page);
   await (await page.$("#apply-resume")).uploadFile(pdfPath);
   await page.click('[role="dialog"] button[type=submit]');
   await sleep(2500);

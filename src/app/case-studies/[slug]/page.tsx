@@ -267,7 +267,7 @@ export default async function CaseStudyPage({ params }: Props) {
               <Link
                 href={ukText("/case-studies")}
                 className="group inline-flex items-center gap-2 text-sm font-semibold text-uk-blue transition-colors hover:text-uk-blue-bright"
-              >{ukText("All ")}{ukText(caseStudies.length)}{" "}{ukText("case studies")}<ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+              >{ukText("All ")}<span data-scan-skip="">{caseStudies.length}</span>{" "}{ukText("case studies")}<ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
               </Link>
             </Reveal>
             <Reveal staggerChildren className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-3">

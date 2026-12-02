@@ -16,7 +16,7 @@ export default async function EditCareerPage({ params }: { params: Promise<{ slu
     <>
       <PageHeader
         title={career.role}
-        crumbs={[{ label: "Careers", href: "/admin/careers" }, { label: "Edit" }]}
+        crumbs={[{ label: "Job openings", href: "/admin/careers" }, { label: "Edit" }]}
         description="Changes go live as soon as you save."
       />
       <CareerForm mode="edit" initial={toCareerValues(career)} />

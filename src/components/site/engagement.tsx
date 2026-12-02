@@ -46,7 +46,7 @@ export async function Engagement({ content: c = defaultHome.engagement }: { cont
                     <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-uk-blue/12 text-uk-blue transition-colors group-hover:bg-uk-blue group-hover:text-uk-white">
                       <Icon className="h-5 w-5" strokeWidth={2.2} />
                     </span>
-                    <span className="font-heading text-5xl font-bold text-uk-blue/8 transition-colors group-hover:text-uk-blue/20">{ukText("0")}{i + 1}
+                    <span className="font-heading text-5xl font-bold text-uk-blue/8 transition-colors group-hover:text-uk-blue/20" data-scan-skip="">{String(i + 1).padStart(2, "0")}
                     </span>
                   </div>
 

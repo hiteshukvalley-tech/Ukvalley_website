@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
+import { after } from "next/server";
+import { notFound } from "next/navigation";
+import { alertNoStartsLeft } from "@/lib/ai-interview/hr-tools";
 import { OFFICIAL_LOGO } from "@/lib/site-content-schema";
-import { deviceOk, interviewForToken, portalState, type PortalState } from "@/lib/ai-interview/portal";
+import { deviceOk, interviewForToken, portalState } from "@/lib/ai-interview/portal";
 import { audit, updateInterview } from "@/lib/ai-interview/store";
-import { DEFAULT_SETTINGS } from "@/lib/ai-interview/types";
 import { InterviewPortal } from "./portal";
 
 // The candidate's interview page: /interview/<token>. No site header or
@@ -17,11 +19,9 @@ export const metadata: Metadata = {
   referrer: "no-referrer",
 };
 
-const INVALID: PortalState = {
-  phase: "invalid", company: "Ukvalley Technologies", candidateName: "", position: "", startsAt: null, closesAt: null,
-  durationMinutes: DEFAULT_SETTINGS.durationMinutes, sections: [], questionCount: 0, mode: "video", language: "en-IN", speechProvider: "browser",
-  retentionDays: 0, consented: false, resuming: false, question: null, answered: 0, test: null, segment: 0, startedAt: null, hrEmail: "", reschedule: null,
-};
+
+/** Statuses in which opening the link counts as "opened" (GrowthValley's open statuses). */
+const OPENED_STATUSES = ["scheduled", "interrupted", "in_progress", "accommodation"];
 
 export default async function InterviewPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
@@ -33,8 +33,10 @@ export default async function InterviewPage({ params }: { params: Promise<{ toke
     return (
       <main id="main" className="flex min-h-screen items-center justify-center bg-background p-6">
         <div className="max-w-md text-center">
-          <h1 className="text-xl font-semibold">Your interview is temporarily unavailable</h1>
-          <p className="mt-2 text-muted-foreground">Please refresh this page in a minute. Your link is still valid.</p>
+          {/* GrowthValley's wording when the session could not be loaded (server error). */}
+          <h1 className="text-xl font-semibold">We could not load your interview</h1>
+          <p className="mt-2 text-muted-foreground">Our server did not answer properly. Please try again in a moment; your progress is saved.</p>
+          <a href="" className="mt-4 inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-uk-blue px-5 text-sm font-semibold text-uk-white transition-colors hover:bg-uk-blue-bright">Try again</a>
         </div>
       </main>
     );
@@ -48,10 +50,25 @@ export default async function InterviewPage({ params }: { params: Promise<{ toke
     await audit({ interviewId: i.id, applicationId: i.applicationId, candidateName: i.candidate.name, action: "interrupted", by: "candidate", detail: "page reopened" });
   }
 
-  const state = i ? await portalState(i) : INVALID;
+  // The first time the candidate opens their link (GrowthValley's openedAt): set once, atomically.
+  if (i && !i.linkOpenedAt && OPENED_STATUSES.includes(i.status)) {
+    const opened = await updateInterview(i.id, { $set: { linkOpenedAt: new Date() } }, { linkOpenedAt: { $exists: false } }).catch(() => null);
+    if (opened) {
+      i = opened;
+      await audit({ interviewId: i.id, applicationId: i.applicationId, candidateName: i.candidate.name, action: "link_opened", by: "candidate", detail: "Candidate opened the link" });
+    }
+  }
+
+  // A link that matches no interview: a real 404 (QA), with the same friendly message (not-found.tsx).
+  if (!i) notFound();
+  const state = await portalState(i);
+  // Back after a long break with every start used: "Interview paused", and HR is told once (GrowthValley's outOfStarts).
+  const paused = state.phase === "resume_limit" ? i : null;
+  if (paused) after(() => alertNoStartsLeft(paused).catch(() => {}));
   return (
-    <main id="main" className="min-h-screen bg-background">
+    // The portal renders its own <main id="main"> (header, main, footer, as on GrowthValley).
+    <div className="min-h-screen bg-background">
       <InterviewPortal token={token} initial={state} logo={OFFICIAL_LOGO} />
-    </main>
+    </div>
   );
 }

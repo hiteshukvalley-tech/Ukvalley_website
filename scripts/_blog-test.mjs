@@ -2,6 +2,12 @@
 // unpublishes it, checks the public site each time, then deletes it.
 // Run: node --env-file=.env.local scripts/_blog-test.mjs   (BASE defaults to :3000)
 import puppeteer from "puppeteer-core";
+// Safety: this script creates, edits and deletes content through the admin of the server it opens.
+// That server may use the live database (.env), so it only runs when you say so: QA_ALLOW_WRITE=1.
+if (process.env.QA_ALLOW_WRITE !== "1") {
+  console.error("Refused: this script changes content on the server it opens. Run it only against a test database, with QA_ALLOW_WRITE=1.");
+  process.exit(2);
+}
 
 const base = process.env.BASE ?? "http://localhost:3000";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -127,7 +127,7 @@ export function PhotoCarousel({
               <Tx>{caption}</Tx>
             </div>
           )}
-          <span className="pointer-events-none absolute right-4 top-4 z-10 inline-flex items-center gap-1.5 rounded-full bg-black/50 px-2.5 py-1 text-xs font-medium text-white backdrop-blur-sm">
+          <span className="pointer-events-none absolute right-4 top-4 z-10 inline-flex items-center gap-1.5 rounded-full bg-black/50 px-2.5 py-1 text-xs font-medium text-white backdrop-blur-sm" data-scan-skip="">
             <Maximize2 className="h-3 w-3" aria-hidden />
             {index + 1} / {count}
           </span>
@@ -223,7 +223,7 @@ export function PhotoCarousel({
             onClick={(e) => e.stopPropagation()}
             className="max-h-[88dvh] max-w-full rounded-lg object-contain"
           />
-          <p className="absolute bottom-4 left-1/2 -translate-x-1/2 text-sm text-white/80">
+          <p className="absolute bottom-4 left-1/2 -translate-x-1/2 text-sm text-white/80" data-scan-skip="">
             {index + 1} / {count}
           </p>
         </Dialog.Popup>

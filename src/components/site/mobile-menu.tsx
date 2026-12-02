@@ -13,7 +13,7 @@ import type { ResolvedMenu } from "./header-client";
 
 /**
  * The hamburger menu's slide-in panel (phones, tablets, and anything below
- * xl). Split out of header-client.tsx and downloaded on demand: the dialog
+ * lg, 1024px). Split out of header-client.tsx and downloaded on demand: the dialog
  * library behind <Sheet> was in every page's first-load JavaScript, though
  * most visitors never open the menu.
  */

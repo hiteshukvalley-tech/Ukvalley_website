@@ -158,3 +158,13 @@ export async function pickOption(page, triggerSelector, label) {
   await page.waitForFunction(() => !document.querySelector('[role="listbox"]'), { timeout: 5000 }).catch(() => {});
 }
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * A real user gesture (a trusted mouse click on an empty corner). Buttons pressed with
+ * element.click() inside the page are not trusted, so the interview room's microphone meter
+ * (an AudioContext that resumes on the next tap or key) could stay at zero in headless Chrome.
+ */
+export async function userGesture(page) {
+  await page.mouse.click(2, 2).catch(() => {});
+  await page.keyboard.press("Shift").catch(() => {});
+}

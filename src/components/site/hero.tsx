@@ -182,7 +182,7 @@ export function Hero({ content: c }: { content: HomeContent["hero"] }) {
       </div>
 
       {/* sr contact breadcrumb */}
-      <span className="sr-only">{company.name}, {company.city}</span>
+      <span className="sr-only">{t(company.name)}, {t(company.city)}</span>
     </section>
   );
 }

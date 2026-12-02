@@ -1,9 +1,13 @@
 import "server-only";
 import { getDb, hasDatabaseUrl } from "@/lib/db/client";
 import { ensureIntegrationKeys } from "@/lib/integration-keys";
+import { retryDelayAfterAttempt } from "@/lib/email-retry";
 
 // Background jobs for AI interviews (invitations, reminders, calendar sync,
-// evaluation, closing missed interviews, deleting old recordings). Server-only.
+// evaluation, closing missed interviews, deleting old recordings), plus the
+// file jobs of Settings → File storage / Automatic file clean-up (file-jobs.ts:
+// moving files, the disk folder copy, the 6-hourly clean-up and disk check,
+// the 10-minute automatic move). Server-only.
 //
 // Stored in MongoDB ("aiInterviewJobs") rather than Redis/BullMQ: the site runs
 // as one long-lived Node server on Render with no Redis, and a database queue
@@ -13,7 +17,10 @@ import { ensureIntegrationKeys } from "@/lib/integration-keys";
 // instance (or an overlapping tick) can't run it twice; a crashed run is
 // picked up again when its lease runs out. Failed jobs retry with back-off.
 
-export type JobKind = "notify" | "calendar" | "plan" | "evaluate" | "close_window" | "purge_recordings";
+export type JobKind =
+  | "notify" | "calendar" | "plan" | "evaluate" | "close_window" | "purge_recordings"
+  // File storage and clean-up (file-jobs.ts); their interviewId is "".
+  | "file_move" | "file_folder_copy" | "file_cleanup" | "file_automove" | "file_safety";
 
 export type Job = {
   _id: string;
@@ -83,9 +90,21 @@ export async function enqueue(key: string, kind: JobKind, interviewId: string, r
 }
 
 /** Runs a job again now (HR "retry"), whatever its state. */
-export async function requeue(key: string) {
-  await col().updateOne({ _id: key }, { $set: { state: "pending", runAt: new Date(), attempts: 0, updatedAt: new Date() }, $unset: { lockedUntil: "", lastError: "" } });
+export async function requeue(key: string, payload: Record<string, unknown> = {}) {
+  // `payload`: fields added to the job's payload (e.g. resendOf for HR's "Send again" / "Run again").
+  const extra = Object.fromEntries(Object.entries(payload).map(([k, v]) => [`payload.${k}`, v]));
+  await col().updateOne({ _id: key }, { $set: { ...extra, state: "pending", runAt: new Date(), attempts: 0, updatedAt: new Date() }, $unset: { lockedUntil: "", lastError: "" } });
 }
+
+/** "Retry now" on a job waiting for its next automatic try: runs it at once, keeping its try count. False when it isn't waiting any more. */
+export async function runWaitingNow(key: string): Promise<boolean> {
+  const r = await col().updateOne({ _id: key, state: "pending", attempts: { $gte: 1 } }, { $set: { runAt: new Date(), updatedAt: new Date() } });
+  return r.modifiedCount === 1;
+}
+
+/** The payload a manual "Send again" / "Run again" adds: an email job's copy is tagged "sent again" (resendOf). */
+export const resendPayload = (job: Pick<Job, "kind" | "payload">): Record<string, unknown> =>
+  isEmailJob(job) && typeof job.payload.logId === "string" && job.payload.logId ? { resendOf: job.payload.logId } : {};
 
 /**
  * Cancels an interview's pending (and running) jobs whose key starts with one
@@ -142,7 +161,8 @@ async function runOne(job: Job) {
       const message = (e instanceof Error ? e.message : String(e)).slice(0, 500);
       const permanent = e instanceof PermanentJobError;
       const last = permanent || job.attempts >= job.maxAttempts;
-      const delay = BACKOFF_MS[Math.min(job.attempts - 1, BACKOFF_MS.length - 1)];
+      // An email is tried again 10 minutes, 1 hour and 6 hours after a failure (GrowthValley's email retries).
+      const delay = isEmailJob(job) ? retryDelayAfterAttempt(job.attempts) : BACKOFF_MS[Math.min(job.attempts - 1, BACKOFF_MS.length - 1)];
       await col().updateOne(mine, {
         $set: {
           state: last ? "failed" : "pending",
@@ -171,16 +191,43 @@ async function failExhausted() {
   );
 }
 
+/**
+ * AI interview emails that failed only because no company mailbox was set up (one try, before the
+ * retries existed): once a mailbox exists they are queued again, once, if they failed in the last
+ * 7 days. A link that has closed since is skipped by the notify job itself ("no active link").
+ */
+async function requeueMailboxFailures() {
+  const { hasMailer } = await import("@/lib/mailer");
+  if (!(await hasMailer().catch(() => false))) return;
+  const now = new Date();
+  await col().updateMany(
+    { state: "failed", kind: "notify", "payload.channel": "email", lastError: { $regex: "not configured", $options: "i" }, updatedAt: { $gte: new Date(now.getTime() - 7 * 86400_000) } },
+    { $set: { state: "pending", runAt: now, attempts: 0, updatedAt: now, "payload.requeuedAfterSetup": true }, $unset: { lockedUntil: "", lastError: "" } }
+  );
+}
+
 /** Failed jobs, newest first (Admin → AI interviews → Notifications → Failed background jobs). */
 export async function listFailedJobs(limit = 50): Promise<Job[]> {
   if (!hasDatabaseUrl()) return [];
   return col().find({ state: "failed" }).sort({ updatedAt: -1 }).limit(limit).toArray();
 }
 
+/**
+ * Jobs that failed at least once and are waiting for their next automatic try (an email: 10 min,
+ * 1 h, 6 h after a failure), soonest first: shown on the Notifications page with "Retry now".
+ */
+export async function listRetryingJobs(limit = 50): Promise<Job[]> {
+  if (!hasDatabaseUrl()) return [];
+  return col().find({ state: "pending", attempts: { $gte: 1 }, lastError: { $exists: true } }).sort({ runAt: 1 }).limit(limit).toArray();
+}
+
 export async function getJob(key: string): Promise<Job | null> {
   if (!hasDatabaseUrl()) return null;
   return col().findOne({ _id: key });
 }
+
+/** A "notify" job that sends an email (its retries follow the email schedule, email-retry.ts). */
+export const isEmailJob = (job: Pick<Job, "kind" | "payload">) => job.kind === "notify" && job.payload?.channel === "email";
 
 /** A failure retrying won't fix (bad template, missing contact details). */
 export class PermanentJobError extends Error {}
@@ -198,6 +245,8 @@ export async function runDueJobs(limit = BATCH, wait = true): Promise<number> {
   try {
     await ensureIndexes();
     await ensureIntegrationKeys();
+    // The file jobs' handlers (file-jobs.ts) are registered before any job is claimed.
+    (await import("@/lib/file-jobs")).registerFileJobs();
     await failExhausted();
     while (running.length < limit && (g._aiJobsInFlight ?? 0) < PARALLEL) {
       const job = await claim();
@@ -235,6 +284,27 @@ export function startJobWorker() {
       if (ticks++ % 4 === 0) {
         const { reconcileModels } = await import("./models-store");
         await reconcileModels();
+        // Emails that failed because no mailbox was set up: queued again once one exists.
+        await requeueMailboxFailures().catch((e) => console.error("[ai-interview] re-queueing emails failed:", e instanceof Error ? e.message : e));
+        // Failed AI interview emails not sent by a job (HR notices, decisions, the digest): 10 min, 1 h, 6 h later.
+        const { runEmailRetries } = await import("@/lib/email-retries");
+        await runEmailRetries();
+        // File storage: the 6-hourly clean-up and disk check, the 10-minute automatic move (file-jobs.ts).
+        const { scheduleFileJobs } = await import("@/lib/file-jobs");
+        await scheduleFileJobs().catch((e) => console.error("[files] scheduling the file jobs failed:", e instanceof Error ? e.message : e));
+        // The daily digest email to HR (once a day at its hour; digest.ts never throws).
+        const { runDigest } = await import("./digest");
+        await runDigest();
+        // Tests left open past their time, and interviews past the hard time limit (lifecycle.ts).
+        const { runRoomChecks, runContinueReminders } = await import("./lifecycle");
+        // "Continue your interview" to candidates who started and stopped (GrowthValley's continue reminder).
+        await runContinueReminders().catch((e) => console.error("[ai-interview] continue reminders failed:", e instanceof Error ? e.message : e));
+        const room = await runRoomChecks().catch((e) => {
+          console.error("[ai-interview] room checks failed:", e instanceof Error ? e.message : e);
+          return null;
+        });
+        if (room?.tests) console.log(`[ai-interview] ${room.tests} unfinished test(s) closed after the time limit`);
+        if (room?.timeLimit) console.log(`[ai-interview] ${room.timeLimit} interview(s) ended at the hard time limit`);
       }
     } catch (e) {
       console.error("[ai-interview] worker tick failed:", e instanceof Error ? e.message : e);

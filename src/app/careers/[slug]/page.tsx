@@ -4,7 +4,7 @@ import { fitTitle, withSharePreview } from "@/lib/page-metadata";
 import Link from "@/components/site/intent-link";
 import { notFound, redirect } from "next/navigation";
 import {
-  ArrowLeft, ArrowRight, Award, Briefcase, CalendarDays, Check, Clock, Gift, GraduationCap, Laptop, ListChecks, MapPin, Target, Workflow,
+  ArrowLeft, ArrowRight, Award, Briefcase, Building2, CalendarDays, Check, Clock, Gift, GraduationCap, IndianRupee, Laptop, Lightbulb, ListChecks, MapPin, Tags, Target, Workflow,
 } from "lucide-react";
 import { Header } from "@/components/site/header";
 import { Footer } from "@/components/site/footer";
@@ -38,7 +38,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return withSharePreview({
     title: fitTitle(`${c.role}, Careers`, c.role),
     // search results show about 160 characters; About the role can be much longer
-    description: shorten(paragraphs(c.summary)[0] ?? "", 160),
+    description: shorten(c.intro || c.short || paragraphs(c.summary)[0] || "", 160),
     alternates: { canonical: `${SITE_URL}/careers/${c.slug}` },
   });
 }
@@ -98,7 +98,8 @@ export default async function CareerPage({ params }: Props) {
   // "About the role" is stored one paragraph per line.
   const aboutParagraphs = paragraphs(c.summary);
   // The hero shows the first paragraph, cut short; the card below has it all.
-  const intro = shorten(aboutParagraphs[0] ?? "", 220);
+  // "Job page intro"; blank = the short intro (roles saved before the intros: the first line of About the role).
+  const intro = c.intro || c.short || shorten(aboutParagraphs[0] ?? "", 220);
   // A place name for search engines; "India" / "Remote (India)" aren't a locality.
   const locality = /^(remote|hybrid|india)\b/i.test(c.location) ? undefined : c.location;
 
@@ -139,6 +140,8 @@ export default async function CareerPage({ params }: Props) {
     { icon: Laptop, label: "Job mode", value: c.mode },
     { icon: Clock, label: "Employment type", value: c.type },
     { icon: Award, label: "Experience", value: experience },
+    ...(c.department ? [{ icon: Building2, label: "Department", value: c.department }] : []),
+    ...(c.salary ? [{ icon: IndianRupee, label: "Salary", value: c.salary }] : []),
     { icon: CalendarDays, label: "Published", value: <time dateTime={c.postedAt}>{ukText(formatPostedDate(c.postedAt))}</time> },
   ];
 
@@ -152,6 +155,7 @@ export default async function CareerPage({ params }: Props) {
         autoOpen={c.role}
         positions={careers.map((x) => x.role)}
         processes={Object.fromEntries(careers.map((x) => [x.role, x.hiringProcess]))}
+          salaries={Object.fromEntries(careers.flatMap((x) => (x.salaryMax || x.salary ? [[x.role, { salary: x.salary, salaryMin: x.salaryMin ?? null, salaryMax: x.salaryMax ?? null, salaryPeriod: x.salaryPeriod }]] : [])))}
       >
         <main id="main">
           <PageHero
@@ -184,12 +188,24 @@ export default async function CareerPage({ params }: Props) {
                   <ListCard icon={GraduationCap} title={ukText("Qualifications")} items={c.qualifications} />
                 )}
                 <ListCard icon={Gift} title={ukText("What you'll get")} items={c.perks} />
+                {c.learn && c.learn.length > 0 && <ListCard icon={Lightbulb} title={ukText("What you'll learn")} items={c.learn} />}
+                {c.skills && c.skills.length > 0 && (
+                  <Reveal className="rounded-2xl border border-uk-line bg-uk-card p-6 sm:p-7">
+                    <h2 className="flex items-center gap-2 font-heading text-xl font-bold text-uk-heading">
+                      <Tags className="h-5 w-5 text-uk-blue" />{ukText("Skills")}</h2>
+                    <ul className="mt-4 flex flex-wrap gap-2">
+                      {c.skills.map((s) => (
+                        <li key={s} className="rounded-full border border-uk-blue/25 bg-uk-blue/10 px-3 py-1 text-sm font-medium text-uk-blue">{ukText(s)}</li>
+                      ))}
+                    </ul>
+                  </Reveal>
+                )}
 
                 <Reveal className="rounded-2xl border border-uk-line bg-uk-card p-6 sm:p-7">
                   <h2 id="hiring-process" className="scroll-mt-28 flex items-center gap-2 font-heading text-xl font-bold text-uk-heading">
                     <Workflow className="h-5 w-5 text-uk-blue" />{ukText("Your hiring journey")}</h2>
                   <p className="mt-2 text-sm text-uk-gray">
-                    {ukText(c.hiringProcess.length)}{" "}{ukText("stage")}{ukText(c.hiringProcess.length === 1 ? "" : "s")}{" "}{ukText("from application to joining. We keep you posted by email at every step.")}</p>
+                    <span data-scan-skip="">{c.hiringProcess.length}</span>{" "}{ukText("stage")}{ukText(c.hiringProcess.length === 1 ? "" : "s")}{" "}{ukText("from application to joining. We keep you posted by email at every step.")}</p>
                   <ol className="relative mt-6 flex flex-col gap-6" aria-labelledby="hiring-process">
                     {c.hiringProcess.map((s, i) => (
                       <li key={`${i}-${s.title}`} className="relative flex gap-4">
@@ -197,7 +213,7 @@ export default async function CareerPage({ params }: Props) {
                         {i < c.hiringProcess.length - 1 && (
                           <span className="absolute left-[1.125rem] top-10 -bottom-6 w-px bg-uk-blue/25" aria-hidden />
                         )}
-                        <span className="relative flex h-9 w-9 flex-none items-center justify-center rounded-full border border-uk-blue/30 bg-uk-blue/10 font-heading text-sm font-bold text-uk-blue">
+                        <span className="relative flex h-9 w-9 flex-none items-center justify-center rounded-full border border-uk-blue/30 bg-uk-blue/10 font-heading text-sm font-bold text-uk-blue" data-scan-skip="">
                           {i + 1}
                         </span>
                         <div className="min-w-0 flex-1 pt-1.5">
@@ -239,7 +255,7 @@ export default async function CareerPage({ params }: Props) {
                     href={ukText("#hiring-process")}
                     className="mt-3 inline-flex w-full items-center justify-center gap-1.5 text-sm font-medium text-uk-blue hover:text-uk-blue-bright"
                   >
-                    <Workflow className="h-4 w-4" aria-hidden />{ukText("See the ")}{ukText(c.hiringProcess.length)}{ukText("-stage hiring journey")}</a>
+                    <Workflow className="h-4 w-4" aria-hidden />{ukText("See the ")}<span data-scan-skip="">{c.hiringProcess.length}</span>{ukText("-stage hiring journey")}</a>
                   <p className="mt-4 text-xs text-uk-muted">{ukText("Questions about this role? Write to")}{" "}
                     <a href={ukText(`mailto:${settings.hr.email}`)} className="font-semibold text-uk-blue hover:text-uk-blue-bright">
                       {ukText(settings.hr.email)}

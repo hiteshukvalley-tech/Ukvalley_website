@@ -1,7 +1,9 @@
 // Shared paging for the admin lists: the page number and rows-per-page come
 // from the address (?page=2&per=25) so a page can be bookmarked or shared.
-export const PAGE_SIZES = [10, 25, 50, 100] as const;
-export const DEFAULT_PAGE_SIZE = 10;
+// One set of rows-per-page choices for every admin list (QA: applicants offered 28 / 56 / 112,
+// Email logs 10 / 25 / 50 / 100).
+export const PAGE_SIZES = [25, 50, 100] as const;
+export const DEFAULT_PAGE_SIZE = 25;
 
 export type Paged<T> = {
   slice: T[];
